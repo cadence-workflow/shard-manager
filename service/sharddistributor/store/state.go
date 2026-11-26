@@ -105,8 +105,9 @@ type NamespaceState struct {
 	DrainedHosts map[string]DrainedHost
 }
 
-// AssignmentState is who owns which shards in a namespace, and which shards are
-// drained. More elaborate information is available in the NamespaceState.
+// AssignmentState is who owns which shards in a namespace, which shards are
+// drained, and the stored ranges. More elaborate information is available in
+// the NamespaceState.
 type AssignmentState struct {
 	// ExecutorMetadata holds every executor in the namespace, assigned or not.
 	// Key: ExecutorID, then metadata key
@@ -117,6 +118,10 @@ type AssignmentState struct {
 
 	// Key: ShardID
 	DrainedShards map[string]struct{}
+
+	// Ranges holds the stored ranges as read, unsorted.
+	// GetState leaves it empty. NewRangeCover sorts and validates it.
+	Ranges []*RangeAssignment
 
 	// Revision is the store revision the snapshot was read at. Readers that cache the
 	// state use it to discard a snapshot older than the one they hold.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
+	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
@@ -40,9 +41,10 @@ func TestNew(t *testing.T) {
 				return fixedShardNums[namespace]
 			},
 		},
-		Logger:     testlogger.New(t),
-		TimeSource: clock.NewRealTimeSource(),
-		Lifecycle:  lifecycle,
+		Logger:        testlogger.New(t),
+		TimeSource:    clock.NewRealTimeSource(),
+		MetricsClient: metrics.NewNoopMetricsClient(),
+		Lifecycle:     lifecycle,
 	})
 	lifecycle.RequireStart()
 	defer lifecycle.RequireStop()

@@ -43,10 +43,9 @@ type shardCache struct {
 	shardToExecutor  map[string]*store.ShardOwner   // shardID -> shardOwner
 	shardOwners      map[string]*store.ShardOwner   // executorID -> shardOwner
 	executorToShards map[*store.ShardOwner][]string // executor -> shardIDs
-	executorRevision map[string]int64
-	drainedShards    map[string]struct{} // set of shard IDs marked drained
-	lastRevision     int64               // etcd store revision of the last applied snapshot
-	assignmentRev    int64               // assignment revision of the last applied snapshot
+	drainedShards    map[string]struct{}            // set of shard IDs marked drained
+	lastRevision     int64                          // etcd store revision of the last applied snapshot
+	assignmentRev    int64                          // assignment revision of the last applied snapshot
 	namespace        string
 	stopCh           chan struct{}
 	wg               sync.WaitGroup
@@ -75,7 +74,6 @@ func newShardCache(namespace string, executorStore store.Store, logger log.Logge
 	return &shardCache{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
-		executorRevision: make(map[string]int64),
 		shardOwners:      make(map[string]*store.ShardOwner),
 		drainedShards:    make(map[string]struct{}),
 		namespace:        namespace,
@@ -293,7 +291,6 @@ func (c *shardCache) refreshNamespaceState(ctx context.Context) (bool, error) {
 func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 	shardToExecutor := make(map[string]*store.ShardOwner)
 	executorState := make(map[*store.ShardOwner][]string)
-	executorRevision := make(map[string]int64)
 	shardOwners := make(map[string]*store.ShardOwner)
 
 	for executorID, executorMetadata := range state.ExecutorMetadata {
@@ -306,13 +303,12 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 				shardIDs = append(shardIDs, shardID)
 			}
 			executorState[shardOwner] = shardIDs
-			executorRevision[executorID] = assigned.ModRevision
 		}
 
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, executorRevision, shardOwners, state.DrainedShards)
+	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, shardOwners, state.DrainedShards)
 }
 
 func (c *shardCache) replaceNamespaceState(
@@ -320,7 +316,6 @@ func (c *shardCache) replaceNamespaceState(
 	assignmentRevision int64,
 	shardToExecutor map[string]*store.ShardOwner,
 	executorState map[*store.ShardOwner][]string,
-	executorRevision map[string]int64,
 	shardOwners map[string]*store.ShardOwner,
 	drainedShards map[string]struct{},
 ) bool {
@@ -339,7 +334,6 @@ func (c *shardCache) replaceNamespaceState(
 	c.assignmentRev = assignmentRevision
 	c.shardToExecutor = shardToExecutor
 	c.executorToShards = executorState
-	c.executorRevision = executorRevision
 	c.shardOwners = shardOwners
 	c.drainedShards = drainedShards
 	return true

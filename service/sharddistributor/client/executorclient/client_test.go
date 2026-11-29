@@ -159,6 +159,48 @@ func TestNewExecutor_HeartbeatHostMetadata(t *testing.T) {
 	assert.LessOrEqual(t, len(got.HostMetadata.HostName), hostname.MaxLength)
 }
 
+func TestNewExecutor_ConfiguredHostname(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	configuredHostname := "configured-host"
+
+	var heartbeatRequest *types.ExecutorHeartbeatRequest
+	client := NewMockClient(ctrl)
+	client.EXPECT().
+		Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, request *types.ExecutorHeartbeatRequest, _ ...yarpc.CallOption) (*types.ExecutorHeartbeatResponse, error) {
+			heartbeatRequest = request
+			return &types.ExecutorHeartbeatResponse{}, nil
+		})
+
+	params := Params[*MockShardProcessor]{
+		ExecutorClient:        client,
+		MetricsScope:          tally.NoopScope,
+		Logger:                zap.NewNop(),
+		ShardProcessorFactory: NewMockShardProcessorFactory[*MockShardProcessor](ctrl),
+		TimeSource:            clock.NewMockedTimeSource(),
+		Hostname:              ExecutorHostname(configuredHostname),
+		Config: clientcommon.Config{
+			Namespaces: []clientcommon.NamespaceConfig{
+				{
+					Namespace:         "test-namespace",
+					HeartBeatInterval: 5 * time.Second,
+				},
+			},
+		},
+	}
+
+	executor, err := NewExecutor(params)
+	require.NoError(t, err)
+	err = executor.(*executorImpl[*MockShardProcessor]).heartbeater.DrainingHeartbeat()
+	require.NoError(t, err)
+
+	require.NotNil(t, heartbeatRequest)
+	require.NotNil(t, heartbeatRequest.HostMetadata)
+	assert.Equal(t, configuredHostname, heartbeatRequest.HostMetadata.HostName)
+	assert.True(t, strings.HasPrefix(executor.GetExecutorID(), configuredHostname+"@"))
+}
+
 // Create distinct mock processor types for testing multiple namespaces
 type MockShardProcessor1 struct {
 	*MockShardProcessor

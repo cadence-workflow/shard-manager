@@ -36,6 +36,9 @@ type Client interface {
 
 type ExecutorMetadata map[string]string
 
+// ExecutorHostname is the hostname an executor reports instead of the OS hostname.
+type ExecutorHostname string
+
 type ShardReport struct {
 	ShardLoad float64
 	Status    types.ShardStatus
@@ -98,6 +101,7 @@ type Params[SP ShardProcessor] struct {
 	Config                clientcommon.Config
 	TimeSource            clock.TimeSource
 	Metadata              ExecutorMetadata                 `optional:"true"`
+	Hostname              ExecutorHostname                 `optional:"true"`
 	DrainObserver         clientcommon.DrainSignalObserver `optional:"true"`
 
 	// Enabled gates whether the executor heartbeats to the shard distributor.
@@ -149,9 +153,12 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		return nil, fmt.Errorf("create shard distributor executor client: %w", err)
 	}
 
-	rawHostname, err := os.Hostname()
-	if err != nil {
-		return nil, fmt.Errorf("get hostname: %w", err)
+	rawHostname := string(params.Hostname)
+	if rawHostname == "" {
+		rawHostname, err = os.Hostname()
+		if err != nil {
+			return nil, fmt.Errorf("get hostname: %w", err)
+		}
 	}
 
 	uniqueID := uuid.New().String()

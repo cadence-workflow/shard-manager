@@ -723,6 +723,8 @@ type WatchNamespaceStateResponse struct {
 	// executor metadata, including a namespace reset
 	AssignmentRevision int64
 	RangeAssignments   []*RangeAssignment
+	// ShardNum is the number of shards in the namespace
+	ShardNum int64
 }
 
 func (v *WatchNamespaceStateResponse) GetExecutors() (o []*ExecutorShardAssignment) {
@@ -749,6 +751,13 @@ func (v *WatchNamespaceStateResponse) GetAssignmentRevision() (o int64) {
 func (v *WatchNamespaceStateResponse) GetRangeAssignments() (o []*RangeAssignment) {
 	if v != nil {
 		return v.RangeAssignments
+	}
+	return
+}
+
+func (v *WatchNamespaceStateResponse) GetShardNum() (o int64) {
+	if v != nil {
+		return v.ShardNum
 	}
 	return
 }

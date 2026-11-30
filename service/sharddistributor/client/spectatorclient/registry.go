@@ -16,6 +16,8 @@ type registry struct {
 	shardToOwner map[string]*ShardOwner
 	// drainedShards is the local drain set
 	drainedShards map[string]struct{}
+	// shardNum is the number of shards in the namespace, zero from servers that do not send it
+	shardNum int64
 	// applied is the assignment revision of the applied state, which the stream or the poller delivered
 	applied int64
 	// streamed is the assignment revision the current stream last delivered, -1 until it delivers
@@ -37,7 +39,7 @@ func (r *registry) applyStreamed(response *types.WatchNamespaceStateResponse) bo
 	defer r.mu.Unlock()
 
 	r.streamed = response.AssignmentRevision
-	return r.replace(response.AssignmentRevision, shardToOwner, drainedShards)
+	return r.replace(response.AssignmentRevision, response.ShardNum, shardToOwner, drainedShards)
 }
 
 func (r *registry) applyPolled(response *types.WatchNamespaceStateResponse) bool {
@@ -46,7 +48,7 @@ func (r *registry) applyPolled(response *types.WatchNamespaceStateResponse) bool
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return r.replace(response.AssignmentRevision, shardToOwner, drainedShards)
+	return r.replace(response.AssignmentRevision, response.ShardNum, shardToOwner, drainedShards)
 }
 
 // resetStreamed marks that the current stream has delivered nothing yet.
@@ -59,7 +61,7 @@ func (r *registry) resetStreamed() {
 
 // replace swaps in the state and reports whether it did. State older than the applied state is refused.
 // Callers hold the lock.
-func (r *registry) replace(revision int64, shardToOwner map[string]*ShardOwner, drainedShards map[string]struct{}) bool {
+func (r *registry) replace(revision, shardNum int64, shardToOwner map[string]*ShardOwner, drainedShards map[string]struct{}) bool {
 	// Refused state releases waiters too, since the held state is newer.
 	r.ready.Done()
 	// Old servers send no revision (0), so their state is always applied.
@@ -68,6 +70,7 @@ func (r *registry) replace(revision int64, shardToOwner map[string]*ShardOwner, 
 	}
 	r.shardToOwner = shardToOwner
 	r.drainedShards = drainedShards
+	r.shardNum = shardNum
 	r.applied = revision
 	return true
 }
@@ -103,6 +106,18 @@ func (r *registry) lookup(ctx context.Context, shardKey string) (owner *ShardOwn
 
 	_, drained = r.drainedShards[shardKey]
 	return r.shardToOwner[shardKey], drained, nil
+}
+
+// getShardNum waits like lookup, then returns the shard count of the applied state.
+func (r *registry) getShardNum(ctx context.Context) (int64, error) {
+	if err := r.ready.Wait(ctx); err != nil {
+		return 0, fmt.Errorf("wait for first state: %w", err)
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.shardNum, nil
 }
 
 // resetReady makes lookup wait until state is applied again.

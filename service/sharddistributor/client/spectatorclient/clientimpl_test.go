@@ -293,3 +293,28 @@ func newTestSpectator(t *testing.T, client sharddistributor.Client, params Param
 	require.NoError(t, err)
 	return spectator.(*spectatorImpl)
 }
+
+func TestGetShardOwnerByKey(t *testing.T) {
+	tests := map[string]struct {
+		shardNum  int64
+		wantOwner *ShardOwner
+		wantErr   error
+	}{
+		// "user-1" hashes to shard 12 of 16.
+		"hashes onto the shard count": {shardNum: 16, wantOwner: &ShardOwner{ExecutorID: "executor-1"}},
+		"no shard count from server":  {shardNum: 0, wantErr: ErrNoShardNum},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			spectator := newTestSpectator(t, sharddistributor.NewMockClient(gomock.NewController(t)), Params{})
+			spectator.watcher.handleResponse(&types.WatchNamespaceStateResponse{
+				Executors: []*types.ExecutorShardAssignment{{ExecutorID: "executor-1", AssignedShards: []*types.Shard{{ShardKey: "12"}}}},
+				ShardNum:  tt.shardNum,
+			})
+
+			owner, err := spectator.GetShardOwnerByKey(context.Background(), "user-1")
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantOwner, owner)
+		})
+	}
+}

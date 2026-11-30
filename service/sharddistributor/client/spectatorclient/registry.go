@@ -2,12 +2,15 @@ package spectatorclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/cadence-workflow/shard-manager/common/types"
 	csync "github.com/cadence-workflow/shard-manager/service/sharddistributor/client/spectatorclient/sync"
 )
+
+var errStoppedBeforeState = errors.New("spectator stopped before receiving state")
 
 // registry is the namespace state the spectator routes on. The stream and the poller both update it.
 type registry struct {
@@ -70,7 +73,10 @@ func (r *registry) replace(revision, shardNum int64, shardToOwner map[string]*Sh
 	}
 	r.shardToOwner = shardToOwner
 	r.drainedShards = drainedShards
-	r.shardNum = shardNum
+	// Servers that predate the shard count send none, and polls can reach them during a rollout.
+	if shardNum != 0 {
+		r.shardNum = shardNum
+	}
 	r.applied = revision
 	return true
 }
@@ -117,6 +123,10 @@ func (r *registry) getShardNum(ctx context.Context) (int64, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	// Stop releases the wait too, and then no state has been applied.
+	if r.shardToOwner == nil {
+		return 0, errStoppedBeforeState
+	}
 	return r.shardNum, nil
 }
 

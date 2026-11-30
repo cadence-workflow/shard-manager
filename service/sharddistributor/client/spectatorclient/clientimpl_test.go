@@ -293,3 +293,33 @@ func newTestSpectator(t *testing.T, client sharddistributor.Client, params Param
 	require.NoError(t, err)
 	return spectator.(*spectatorImpl)
 }
+
+func TestGetShardOwnerByKey(t *testing.T) {
+	tests := map[string]struct {
+		shardNums []int64 // shard counts of the states applied in order
+		wantOwner *ShardOwner
+		wantErr   error
+	}{
+		"hashes onto the shard count":        {shardNums: []int64{16}, wantOwner: &ShardOwner{ExecutorID: "executor-1"}},
+		"no shard count from server":         {shardNums: []int64{0}, wantErr: ErrNoShardNum},
+		"older server keeps the known count": {shardNums: []int64{16, 0}, wantOwner: &ShardOwner{ExecutorID: "executor-1"}},
+		"stopped before any state":           {wantErr: errStoppedBeforeState},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			spectator := newTestSpectator(t, sharddistributor.NewMockClient(gomock.NewController(t)), Params{})
+			for _, shardNum := range tt.shardNums {
+				spectator.watcher.handleResponse(&types.WatchNamespaceStateResponse{
+					Executors: []*types.ExecutorShardAssignment{{ExecutorID: "executor-1", AssignedShards: []*types.Shard{{ShardKey: "12"}}}},
+					ShardNum:  shardNum,
+				})
+			}
+			// Lookups after stopping still answer from the applied state.
+			spectator.registry.close()
+
+			owner, err := spectator.GetShardOwnerByKey(context.Background(), "user-1")
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantOwner, owner)
+		})
+	}
+}

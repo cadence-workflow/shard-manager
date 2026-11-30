@@ -2,14 +2,20 @@ package spectatorclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.uber.org/zap"
 
 	"github.com/cadence-workflow/shard-manager/client/sharddistributor"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon/tag"
 )
+
+// ErrNoShardNum means the shard distributor sent no shard count, so keys cannot be hashed onto shards.
+// Retrying does not help until the shard distributor is upgraded.
+var ErrNoShardNum = errors.New("shard distributor sent no shard count for the namespace")
 
 // ShardOwner contains information about the executor that owns a shard
 type ShardOwner struct {
@@ -82,4 +88,15 @@ func (s *spectatorImpl) GetShardOwner(ctx context.Context, shardKey string) (*Sh
 		ExecutorID: response.Owner,
 		Metadata:   response.Metadata,
 	}, nil
+}
+
+func (s *spectatorImpl) GetShardOwnerByKey(ctx context.Context, key string) (*ShardOwner, error) {
+	shardNum, err := s.registry.getShardNum(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("lookup shard count: %w", err)
+	}
+	if shardNum == 0 {
+		return nil, fmt.Errorf("namespace %s: %w", s.namespace, ErrNoShardNum)
+	}
+	return s.GetShardOwner(ctx, clientcommon.ShardKeyToShardID(key, shardNum))
 }

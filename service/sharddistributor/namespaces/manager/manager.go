@@ -4,13 +4,18 @@ import (
 	"fmt"
 
 	"go.uber.org/fx"
+	"go.uber.org/yarpc"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
+	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/candidate"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -32,12 +37,19 @@ type Manager struct {
 type Params struct {
 	fx.In
 
-	Registry   *namespaces.Registry
-	Store      store.Store
-	Config     *config.Config
-	Logger     log.Logger
-	TimeSource clock.TimeSource
-	Lifecycle  fx.Lifecycle
+	Registry        *namespaces.Registry
+	Store           store.Store
+	Config          *config.Config
+	Logger          log.Logger
+	MetricsClient   metrics.Client
+	TimeSource      clock.TimeSource
+	ElectionFactory election.Factory
+	DrainObserver   clientcommon.DrainSignalObserver `optional:"true"`
+	// DispatcherOrdering enforces lifecycle ordering so namespaces stop, and
+	// release their leadership, before dispatcher.Stop. Typed as ClientConfig so
+	// yarpcfx-style apps, which expose their dispatcher only as one, can satisfy it.
+	DispatcherOrdering yarpc.ClientConfig
+	Lifecycle          fx.Lifecycle
 }
 
 // New builds every namespace in the registry and ties their start and stop to
@@ -46,8 +58,9 @@ func New(p Params) *Manager {
 	var namespaces []Namespace
 	for _, nsCfg := range p.Registry.List() {
 		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource)
+		leaderCandidate := candidate.New(nsCfg, p.Logger, p.MetricsClient, p.ElectionFactory, p.DrainObserver)
 		fixedShardNum := p.Config.FixedShardNum
-		namespaces = append(namespaces, newNamespace(nsCfg, fixedShardNum, shardCache))
+		namespaces = append(namespaces, newNamespace(nsCfg, fixedShardNum, shardCache, leaderCandidate))
 	}
 
 	m := newManager(p.Logger, namespaces)
@@ -85,6 +98,7 @@ func (m *Manager) startNamespace(ns Namespace) error {
 		logger.Error("Namespace state changed", tag.LifeCycleStartFailed, tag.Error(err))
 		return fmt.Errorf("start cache of namespace %q: %w", ns.Name(), err)
 	}
+	ns.Candidate().Start()
 	logger.Info("Namespace state changed", tag.LifeCycleStarted)
 	return nil
 }
@@ -92,6 +106,7 @@ func (m *Manager) startNamespace(ns Namespace) error {
 func (m *Manager) stopNamespace(ns Namespace) {
 	logger := m.logger.WithTags(tag.ShardNamespace(ns.Name()))
 	logger.Info("Namespace state changed", tag.LifeCycleStopping)
+	ns.Candidate().Stop()
 	ns.Cache().Stop()
 	logger.Info("Namespace state changed", tag.LifeCycleStopped)
 }

@@ -5,6 +5,7 @@ This document contains critical information about working with this codebase.
 ## Core Development Rules
 
 - NEVER mention a `co-authored-by` or similar aspects. Never mention the tool used to create the commit message or PR.
+- Sign off every commit with `git commit -s`. A required CI check, DCO, blocks PRs that have commits without a `Signed-off-by` line.
 
 ## Coding Best Practices
 

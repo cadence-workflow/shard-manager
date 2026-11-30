@@ -201,6 +201,9 @@ message WatchNamespaceStateResponse {
   // comparable across hosts.
   int64 assignment_revision = 3;
   repeated RangeAssignment range_assignments = 4;
+  // Number of shards in the namespace.
+  // Clients may hash request keys onto the shard IDs 0 to shard_num-1.
+  int64 shard_num = 5;
 }
 
 message GetNamespaceStateIfNewerRequest {

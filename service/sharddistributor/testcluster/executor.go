@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/uber-go/tally"
-	"go.uber.org/zap/zaptest"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/executorclient"
@@ -38,7 +38,7 @@ func (c *Cluster) StartExecutor(t *testing.T, hostname string) *Executor {
 	params := executorclient.Params[*idleShardProcessor]{
 		ExecutorClient:        c.ExecutorAPI,
 		MetricsScope:          tally.NoopScope,
-		Logger:                zaptest.NewLogger(t),
+		Logger:                testlogger.NewZap(t),
 		ShardProcessorFactory: idleShardProcessorFactory{},
 		Config: clientcommon.Config{
 			Namespaces: []clientcommon.NamespaceConfig{{Namespace: c.Namespace, HeartBeatInterval: heartbeatInterval}},

@@ -183,6 +183,9 @@ func (c *shardCache) namespaceRefreshLoop(ctx context.Context, changeCh <-chan s
 	delay := c.nextDelay(nil, retrier)
 	for c.waitForRefresh(ctx, changeCh, delay) {
 		err := c.refreshWithTimeout(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		delay = c.nextDelay(err, retrier)
 	}
 }
@@ -381,12 +384,11 @@ func (c *shardCache) getShardOwnerInMap(ctx context.Context, m *map[string]*stor
 
 // refreshSingleFlight collapses concurrent cache-miss refreshes into a single
 // etcd read.
-// The refresh runs under a fresh background context bounded by
-// refreshTimeout: detached so the leader's cancellation cannot poison the
-// flight for joiners, bounded, so a hung etcd read cannot hold the singleflight
-// key indefinitely.
 func (c *shardCache) refreshSingleFlight(ctx context.Context) error {
 	ch := c.refreshSF.DoChan(refreshSingleFlightKey, func() (interface{}, error) {
+		// Detached from ctx so the leader's cancellation cannot poison the flight
+		// for joiners. refreshWithTimeout still bounds it, so a hung etcd read
+		// cannot hold the singleflight key indefinitely.
 		return nil, c.refreshWithTimeout(context.Background())
 	})
 

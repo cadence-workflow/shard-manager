@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/cadence-workflow/shard-manager/common/backoff"
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -108,6 +109,8 @@ func TestShardCache_StopCancelsInFlightRefresh(t *testing.T) {
 	tc := setupShardCacheTestCase(t)
 	defer goleak.VerifyNone(t)
 
+	logger, logs := testlogger.NewObserved(t)
+	tc.c.logger = logger
 	calls := gatedGetState(tc, nil)
 
 	require.NoError(t, tc.c.Start())
@@ -126,6 +129,7 @@ func TestShardCache_StopCancelsInFlightRefresh(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Stop did not cancel the in-flight refresh")
 	}
+	assert.Zero(t, logs.FilterLevelExact(zapcore.ErrorLevel).Len(), "a cancelled refresh must not be logged as a failure")
 }
 
 // Failed refreshes stay pending, so the cache recovers and notifies without another signal.

@@ -22,7 +22,7 @@ func (m *InboundMiddleware) Handle(ctx context.Context, req *transport.Request, 
 	// heartbeats when asked about a shard it does not have.
 	if req.ShardKey != "" {
 		owner, shardID, err := m.Spectator.GetShardOwnerByKey(ctx, req.ShardKey)
-		// TODO(CDNC-21343) forward requests for shards owned by another host to their owner.
+		// TODO forward requests for shards owned by another host to their owner.
 		if err == nil && owner.ExecutorID == m.Executor.GetExecutorID() {
 			if p, err := m.Executor.GetShardProcess(ctx, shardID); err == nil {
 				p.RecordRequest()

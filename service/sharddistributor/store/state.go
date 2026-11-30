@@ -165,8 +165,10 @@ type ShardOwner struct {
 }
 
 type AssignmentSnapshot struct {
-	ExecutorToShards   map[*ShardOwner][]string
-	DrainedShards      map[string]struct{}
+	ExecutorToShards map[*ShardOwner][]string
+	DrainedShards    map[string]struct{}
+	// RangeCover is the last valid range cover, nil until one is loaded.
+	RangeCover         *RangeCover
 	AssignmentRevision int64
 }
 

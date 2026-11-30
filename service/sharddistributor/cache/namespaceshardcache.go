@@ -2,7 +2,6 @@ package cache
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -72,9 +71,6 @@ type shardCache struct {
 
 var _ ShardCache = (*shardCache)(nil)
 
-// ErrRangeCoverNotReady is returned when a range namespace has no valid cover to serve.
-var ErrRangeCoverNotReady = errors.New("range cover not ready")
-
 // NewShardCache builds the cache of one namespace.
 func NewShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource, metricsClient metrics.Client) ShardCache {
 	return newShardCache(namespace, executorStore, logger, timeSource, metricsClient)
@@ -138,29 +134,6 @@ func (c *shardCache) GetShardOwner(ctx context.Context, shardID string) (*store.
 	}
 
 	return nil, store.ErrShardNotFound
-}
-
-// GetRangeForShardKey returns the range assignment owning a valid shard key fingerprint.
-// Once the namespace state is loaded, a missing cover fails without a store read.
-func (c *shardCache) GetRangeForShardKey(ctx context.Context, fingerprint []byte) (*store.RangeAssignment, error) {
-	cover, loaded := c.lookupRangeCover()
-	if !loaded {
-		if err := c.refreshSingleFlight(ctx); err != nil {
-			return nil, fmt.Errorf("%w: refresh for namespace %s: %w", ErrRangeCoverNotReady, c.namespace, err)
-		}
-		cover, _ = c.lookupRangeCover()
-	}
-	if cover == nil {
-		return nil, ErrRangeCoverNotReady
-	}
-	return cover.GetRangeForKey(fingerprint), nil
-}
-
-// lookupRangeCover returns the cached cover, and whether the cache holds a loaded snapshot at all.
-func (c *shardCache) lookupRangeCover() (cover *store.RangeCover, loaded bool) {
-	c.RLock()
-	defer c.RUnlock()
-	return c.rangeCover, c.lastRevision > 0
 }
 
 // IsShardDrained answers from the cached drained set, which the namespace watch keeps current
@@ -308,6 +281,7 @@ func (c *shardCache) snapshotLocked() store.AssignmentSnapshot {
 	return store.AssignmentSnapshot{
 		ExecutorToShards:   shardAssignments,
 		DrainedShards:      maps.Clone(c.drainedShards),
+		RangeCover:         c.rangeCover,
 		AssignmentRevision: c.assignmentRev,
 	}
 }

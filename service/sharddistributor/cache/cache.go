@@ -28,18 +28,14 @@ type ShardCache interface {
 	// GetExecutor retrieves an executor.
 	GetExecutor(ctx context.Context, executorID string) (*store.ShardOwner, error)
 
-	// GetShardAssignments returns a snapshot of assignments and drained shards.
+	// GetShardAssignments returns a snapshot of assignments, drained shards and the range cover.
 	GetShardAssignments() store.AssignmentSnapshot
-
-	// GetRangeForShardKey returns the assignment of the range containing a valid shard key
-	// fingerprint in a range namespace, or ErrRangeCoverNotReady when no valid cover is loaded.
-	GetRangeForShardKey(ctx context.Context, fingerprint []byte) (*store.RangeAssignment, error)
 
 	// GetShardAssignmentsIfNewer returns the snapshot only when its assignment revision is newer than knownRevision.
 	// Otherwise the snapshot carries just the assignment revision.
 	GetShardAssignmentsIfNewer(knownRevision int64) (store.AssignmentSnapshot, bool)
 
-	// Subscribe signals when assignments, executor metadata or drained shards
-	// change. The returned function unsubscribes.
+	// Subscribe signals when assignments, executor metadata, drained shards or the range
+	// cover change. The returned function unsubscribes.
 	Subscribe() (<-chan struct{}, func())
 }

@@ -299,7 +299,6 @@ func seedState(c *shardCache, revision int64, executorID, shardID string) {
 	c.replaceNamespaceState(revision, revision,
 		map[string]*store.ShardOwner{shardID: owner},
 		map[*store.ShardOwner][]string{owner: {shardID}},
-		map[string]int64{executorID: revision},
 		map[string]*store.ShardOwner{executorID: owner},
 		map[string]struct{}{shardID: {}},
 	)
@@ -522,11 +521,7 @@ func requireExecutorCached(t *testing.T, c *shardCache, executorID, shardID stri
 		c.RLock()
 		defer c.RUnlock()
 		owner, ok := c.shardToExecutor[shardID]
-		if !ok || owner.ExecutorID != executorID {
-			return false
-		}
-		_, ok = c.executorRevision[executorID]
-		return ok
+		return ok && owner.ExecutorID == executorID
 	}, time.Second, time.Millisecond, "expected %s to reach the cache", executorID)
 }
 

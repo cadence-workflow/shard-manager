@@ -29,15 +29,22 @@ var Module = fx.Module(
 // or nil to stop the machine.
 type stateFn func(ctx context.Context) stateFn
 
+// Candidate takes part in the leader election of one namespace. It campaigns
+// until it is stopped, and steps back while the host is drained.
+type Candidate interface {
+	// Start begins campaigning in the background.
+	Start()
+	// Stop ends the campaign and waits until the elector has resigned.
+	Stop()
+}
+
 type Manager struct {
 	cfg             config.ShardDistribution
 	logger          log.Logger
 	metricsClient   metrics.Client
 	electionFactory election.Factory
 	drainObserver   clientcommon.DrainSignalObserver
-	namespaces      map[string]*namespaceHandler
-	ctx             context.Context
-	cancel          context.CancelFunc
+	namespaces      map[string]Candidate
 }
 
 type namespaceHandler struct {
@@ -46,8 +53,11 @@ type namespaceHandler struct {
 	electionFactory election.Factory
 	namespaceCfg    config.Namespace
 	drainObserver   clientcommon.DrainSignalObserver
+	cancel          context.CancelFunc
 	cleanupWg       sync.WaitGroup
 }
+
+var _ Candidate = (*namespaceHandler)(nil)
 
 type ManagerParams struct {
 	fx.In
@@ -72,7 +82,7 @@ func NewManager(p ManagerParams) *Manager {
 		metricsClient:   p.MetricsClient,
 		electionFactory: p.ElectionFactory,
 		drainObserver:   p.DrainObserver,
-		namespaces:      make(map[string]*namespaceHandler),
+		namespaces:      make(map[string]Candidate),
 	}
 
 	p.Lifecycle.Append(fx.StartStopHook(manager.Start, manager.Stop))
@@ -82,8 +92,6 @@ func NewManager(p ManagerParams) *Manager {
 
 // Start initializes the namespace manager and starts handling all namespaces
 func (m *Manager) Start() error {
-	m.ctx, m.cancel = context.WithCancel(context.Background())
-
 	for _, ns := range m.cfg.Namespaces {
 		m.logger.Info("Starting namespace handler", tag.ShardNamespace(ns.Name))
 		if err := m.handleNamespace(ns); err != nil {
@@ -94,22 +102,12 @@ func (m *Manager) Start() error {
 	return nil
 }
 
-// Stop gracefully stops all namespace handlers.
-// Cancels the manager context which cascades to all handler contexts,
-// then waits for all election goroutines to finish and their electors to resign.
-func (m *Manager) Stop() error {
-	if m.cancel == nil {
-		return fmt.Errorf("manager was not running")
-	}
-
-	m.cancel()
-
-	for ns, handler := range m.namespaces {
+// Stop stops all namespace handlers and waits until their electors have resigned.
+func (m *Manager) Stop() {
+	for ns, candidate := range m.namespaces {
 		m.logger.Info("Waiting for namespace handler to stop", tag.ShardNamespace(ns))
-		handler.cleanupWg.Wait()
+		candidate.Stop()
 	}
-
-	return nil
 }
 
 // handleNamespace sets up a namespace handler and starts its election goroutine.
@@ -118,23 +116,44 @@ func (m *Manager) handleNamespace(namespaceCfg config.Namespace) error {
 		return fmt.Errorf("namespace %s already running", namespaceCfg.Name)
 	}
 
-	handler := &namespaceHandler{
-		logger: m.logger.WithTags(tag.ShardNamespace(namespaceCfg.Name)),
-		leaderScope: m.metricsClient.Scope(
+	candidate := NewCandidate(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
+	m.namespaces[namespaceCfg.Name] = candidate
+	candidate.Start()
+
+	return nil
+}
+
+// NewCandidate creates a candidate for the namespace. drainObserver may be nil,
+// in which case the candidate never steps back from the election.
+func NewCandidate(
+	namespaceCfg config.Namespace,
+	logger log.Logger,
+	metricsClient metrics.Client,
+	electionFactory election.Factory,
+	drainObserver clientcommon.DrainSignalObserver,
+) Candidate {
+	return &namespaceHandler{
+		logger: logger.WithTags(tag.ShardNamespace(namespaceCfg.Name)),
+		leaderScope: metricsClient.Scope(
 			metrics.ShardDistributorLeaderScope,
 			metrics.NamespaceTag(namespaceCfg.Name),
 		),
-		electionFactory: m.electionFactory,
+		electionFactory: electionFactory,
 		namespaceCfg:    namespaceCfg,
-		drainObserver:   m.drainObserver,
+		drainObserver:   drainObserver,
 	}
+}
 
-	m.namespaces[namespaceCfg.Name] = handler
-	handler.cleanupWg.Add(1)
+func (h *namespaceHandler) Start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
+	h.cleanupWg.Add(1)
+	go h.runElection(ctx)
+}
 
-	go handler.runElection(m.ctx)
-
-	return nil
+func (h *namespaceHandler) Stop() {
+	h.cancel()
+	h.cleanupWg.Wait()
 }
 
 // runElection drives the election state machine for a namespace.

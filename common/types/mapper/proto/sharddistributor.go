@@ -414,6 +414,7 @@ func FromShardDistributorWatchNamespaceStateResponse(t *types.WatchNamespaceStat
 		DrainedShardKeys:   t.GetDrainedShardKeys(),
 		AssignmentRevision: t.GetAssignmentRevision(),
 		RangeAssignments:   rangeAssignments,
+		ShardNum:           t.GetShardNum(),
 	}
 }
 
@@ -450,6 +451,7 @@ func ToShardDistributorWatchNamespaceStateResponse(t *sharddistributorv1.WatchNa
 		DrainedShardKeys:   t.GetDrainedShardKeys(),
 		AssignmentRevision: t.GetAssignmentRevision(),
 		RangeAssignments:   rangeAssignments,
+		ShardNum:           t.GetShardNum(),
 	}
 }
 

@@ -315,6 +315,15 @@ const (
 	// Allowed filters: N/A
 	ShardDistributorMaxEtcdTxnOps
 
+	// ShardDistributorMaxAssignShardsWritesPerRebalance is the maximum number of AssignShards writes in one rebalance.
+	// Each write changes at most as many executors as one etcd transaction holds. Changes that do not fit
+	// in these writes wait for the next rebalance.
+	// KeyName: shardDistributor.maxAssignShardsWritesPerRebalance
+	// Value type: Int
+	// Default value: 10
+	// Allowed filters: N/A
+	ShardDistributorMaxAssignShardsWritesPerRebalance
+
 	// ShardDistributorFixedShardNum overrides the number of shards of a namespace.
 	// A positive value overrides the namespace's shardNum from the static config.
 	// Zero or a negative value keeps the static config.
@@ -519,6 +528,11 @@ var IntKeys = map[IntKey]DynamicInt{
 		KeyName:      "shardDistributor.maxEtcdTxnOps",
 		Description:  "ShardDistributorMaxEtcdTxnOps is the maximum number of operations per etcd transaction, must not exceed the etcd cluster's configured --max-txn-ops limit. Defaults to half of etcd's default --max-txn-ops to stay well within the request size limit",
 		DefaultValue: 64,
+	},
+	ShardDistributorMaxAssignShardsWritesPerRebalance: {
+		KeyName:      "shardDistributor.maxAssignShardsWritesPerRebalance",
+		Description:  "ShardDistributorMaxAssignShardsWritesPerRebalance is the maximum number of AssignShards writes in one rebalance. Each write changes at most as many executors as one etcd transaction holds. Changes that do not fit in these writes wait for the next rebalance",
+		DefaultValue: 10,
 	},
 	ShardDistributorFixedShardNum: {
 		KeyName:      "shardDistributor.fixedShardNum",

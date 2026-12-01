@@ -1,10 +1,12 @@
 package process
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
@@ -147,10 +149,10 @@ func TestNextAssignmentStep(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			storedAssignments := storedShards(tc.storedAssignments)
+			shardsByExecutor := shardSets(tc.storedAssignments)
 
-			assignmentStep := nextAssignmentStep(
-				storedAssignments,
+			assignmentStep, deferredShards := nextAssignmentStep(
+				shardsByExecutor,
 				tc.plannedAssignments,
 				tc.assignableExecutors,
 				tc.staleExecutors,
@@ -163,9 +165,100 @@ func TestNextAssignmentStep(t *testing.T) {
 			}
 			assert.Equal(t, tc.expectedChangedAssignments, assignmentStep.changedAssignments)
 			assert.ElementsMatch(t, tc.expectedExecutorsToDelete, assignmentStep.executorsToDelete)
-			assert.Equal(t, tc.expectedDeferredShards, assignmentStep.deferredShards)
+			assert.Equal(t, tc.expectedDeferredShards, deferredShards)
 		})
 	}
+}
+
+func TestSplitAssignmentChangesIntoSteps(t *testing.T) {
+	// The stale executor holds four shards, and each move to an active executor changes two executors.
+	storedAssignments := map[string][]string{
+		"exec-a":     nil,
+		"exec-b":     nil,
+		"exec-c":     nil,
+		"exec-d":     nil,
+		"exec-stale": {"shard-1", "shard-2", "shard-3", "shard-4"},
+	}
+	plannedAssignments := map[string][]string{
+		"exec-a": {"shard-1"},
+		"exec-b": {"shard-2"},
+		"exec-c": {"shard-3"},
+		"exec-d": {"shard-4"},
+	}
+	assignableExecutors := map[string]struct{}{"exec-a": {}, "exec-b": {}, "exec-c": {}, "exec-d": {}}
+	staleExecutors := map[string]struct{}{"exec-stale": {}}
+	maxChangedExecutors := 2
+
+	tests := []struct {
+		name     string
+		maxSteps int
+
+		expectedSteps          int
+		expectedDeferredShards int
+		expectedAssignments    map[string][]string
+	}{
+		{
+			// The last move empties the stale executor, which is already counted, so it is deleted in that step.
+			name:     "steps that fit within the step limit write the whole plan",
+			maxSteps: 10,
+
+			expectedSteps:       4,
+			expectedAssignments: plannedAssignments,
+		},
+		{
+			name:     "changes after the step limit are deferred",
+			maxSteps: 2,
+
+			expectedSteps:          2,
+			expectedDeferredShards: 2,
+			expectedAssignments: map[string][]string{
+				"exec-a":     {"shard-1"},
+				"exec-b":     {"shard-2"},
+				"exec-c":     nil,
+				"exec-d":     nil,
+				"exec-stale": {"shard-3", "shard-4"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := splitAssignmentChangesIntoSteps(
+				storedShards(storedAssignments),
+				plannedAssignments,
+				assignableExecutors,
+				staleExecutors,
+				maxChangedExecutors,
+				tc.maxSteps,
+			)
+
+			require.Len(t, writes.steps, tc.expectedSteps)
+			assert.Equal(t, tc.expectedDeferredShards, writes.deferredShards)
+
+			// Writing the steps in order, as AssignShards does, gives the expected assignments.
+			assignments := maps.Clone(storedAssignments)
+			for _, step := range writes.steps {
+				changedExecutors := len(step.changedAssignments) + len(step.executorsToDelete)
+				assert.LessOrEqual(t, changedExecutors, maxChangedExecutors, "every step should fit in one write")
+				for executorID, shardIDs := range step.changedAssignments {
+					slices.Sort(shardIDs)
+					assignments[executorID] = shardIDs
+				}
+				for _, executorID := range step.executorsToDelete {
+					delete(assignments, executorID)
+				}
+			}
+			assert.Equal(t, tc.expectedAssignments, assignments)
+		})
+	}
+}
+
+func shardSets(shardsByExecutor map[string][]string) map[string]map[string]struct{} {
+	shardSetsByExecutor := make(map[string]map[string]struct{}, len(shardsByExecutor))
+	for executorID, shardIDs := range shardsByExecutor {
+		shardSetsByExecutor[executorID] = shardSet(shardIDs)
+	}
+	return shardSetsByExecutor
 }
 
 func storedShards(shardsByExecutor map[string][]string) map[string]store.AssignedState {

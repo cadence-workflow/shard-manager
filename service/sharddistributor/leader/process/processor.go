@@ -395,34 +395,36 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceC
 	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, currentAssignments, namespaceState)
 
 	// Executors missing from the plan, such as draining and stale ones, lose their shards. Changes that
-	// do not fit in one write wait for the next round, which plans again from what this round wrote.
+	// do not fit in this rebalance's writes wait for the next rebalance, which plans again from what
+	// this one wrote.
 	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
-	assignmentStep := nextAssignmentStep(namespaceState.ShardAssignments, currentAssignments, assignableExecutors, staleExecutors, maxChangedExecutors)
-	if assignmentStep.deferredShards > 0 {
-		p.logger.Info("Assignment changes do not fit in one write, deferring the rest to the next round",
-			tag.Dynamic("deferred-shards", assignmentStep.deferredShards))
+	maxWrites := p.sdConfig.MaxAssignShardsWritesPerRebalance()
+	writes := splitAssignmentChangesIntoSteps(
+		namespaceState.ShardAssignments,
+		currentAssignments,
+		assignableExecutors,
+		staleExecutors,
+		maxChangedExecutors,
+		maxWrites,
+	)
+	if writes.deferredShards > 0 {
+		p.logger.Info("Assignment changes do not fit in this rebalance, deferring the rest to the next one",
+			tag.Dynamic("deferred-shards", writes.deferredShards))
 	}
-	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDeferredShards, int64(assignmentStep.deferredShards))
+	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDeferredShards, int64(writes.deferredShards))
 
-	previousOwnersByShard := namespaceState.ShardOwners()
-	assignmentTime := p.timeSource.Now().UTC()
-	changedAssignedStates := p.buildNewAssignmentsState(namespaceState, assignmentStep.changedAssignments, previousOwnersByShard, assignmentTime)
-
-	distributionUnchanged := len(changedAssignedStates) == 0 && len(assignmentStep.executorsToDelete) == 0
-	if distributionUnchanged {
+	if len(writes.steps) == 0 {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
 		return nil
 	}
 
-	p.logger.Info("Applying new shard distribution.")
+	p.logger.Info("Applying new shard distribution.", tag.Dynamic("writes", len(writes.steps)))
 
-	assignShardsRequest := store.AssignShardsRequest{
-		ShardAssignments:  changedAssignedStates,
-		ExecutorsToDelete: assignmentStep.executorsToDelete,
-	}
-	err = p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
+	previousOwnersByShard := namespaceState.ShardOwners()
+	assignmentTime := p.timeSource.Now().UTC()
+	changedAssignedStates, err := p.writeAssignmentSteps(ctx, namespaceState, writes.steps, previousOwnersByShard, assignmentTime)
 	if err != nil {
-		return fmt.Errorf("assign shards: %w", err)
+		return err
 	}
 
 	shardStatisticsUpdatesForAssignmentChange, prepareStatisticsErr := loadbalancer.PrepareAssignmentStatistics(
@@ -614,6 +616,36 @@ func applyMoves(currentAssignments map[string][]string, moves []plan.Move) error
 		currentAssignments[move.To] = append(currentAssignments[move.To], move.ShardID)
 	}
 	return nil
+}
+
+// writeAssignmentSteps writes the steps in order and returns the assigned states it wrote, the latest
+// one for each executor that still exists. It stops at the first failed write, and the writes before
+// it stay.
+func (p *namespaceProcessor) writeAssignmentSteps(
+	ctx context.Context,
+	namespaceState *store.NamespaceState,
+	steps []assignmentStep,
+	previousOwnersByShard map[string]string,
+	assignmentTime time.Time,
+) (map[string]store.AssignedState, error) {
+	writtenAssignedStates := make(map[string]store.AssignedState)
+	for _, step := range steps {
+		changedAssignedStates := p.buildNewAssignmentsState(namespaceState, step.changedAssignments, previousOwnersByShard, assignmentTime)
+		assignShardsRequest := store.AssignShardsRequest{
+			ShardAssignments:  changedAssignedStates,
+			ExecutorsToDelete: step.executorsToDelete,
+		}
+		err := p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
+		if err != nil {
+			return nil, fmt.Errorf("assign shards: %w", err)
+		}
+
+		maps.Copy(writtenAssignedStates, changedAssignedStates)
+		for _, executorID := range step.executorsToDelete {
+			delete(writtenAssignedStates, executorID)
+		}
+	}
+	return writtenAssignedStates, nil
 }
 
 // buildNewAssignmentsState builds the assigned state to write for every executor in changedAssignments.

@@ -8,14 +8,21 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
+// assignmentWrites holds the changes from the stored distribution toward a planned one, split into
+// steps that each fit in one AssignShards request.
+type assignmentWrites struct {
+	// steps are the writes in the order they apply. Each step starts from what the steps before it wrote.
+	steps []assignmentStep
+	// deferredShards counts the shard changes left for a later rebalance.
+	deferredShards int
+}
+
 // assignmentStep is the part of a planned distribution that one AssignShards request can hold.
 type assignmentStep struct {
 	// changedAssignments holds the new shards of every executor this step writes.
 	changedAssignments map[string][]string
 	// executorsToDelete are the stale executors that hold no shards after this step.
 	executorsToDelete []string
-	// deferredShards counts the shard changes left for a later step.
-	deferredShards int
 }
 
 // shardChange moves one shard from its stored owner to its planned owner.
@@ -66,85 +73,132 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 	return true
 }
 
-// nextAssignmentStep returns the changes from storedAssignments toward plannedAssignments that fit in
-// maxChangedExecutors writes and deletes. It moves whole shards, the ones that need a new owner first,
-// and leaves the rest for the next step. An executor missing from plannedAssignments loses its
-// shards, and a stale executor is deleted once it holds no shards.
-func nextAssignmentStep(
+// splitAssignmentChangesIntoSteps returns at most maxSteps steps, each with at most maxChangedExecutors
+// writes and deletes, that move storedAssignments toward plannedAssignments. An executor missing from
+// plannedAssignments loses its shards, and a stale executor is deleted once it holds no shards.
+func splitAssignmentChangesIntoSteps(
 	storedAssignments map[string]store.AssignedState,
 	plannedAssignments map[string][]string,
 	assignableExecutors map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
-) assignmentStep {
-	shardChanges := findShardChanges(storedAssignments, plannedAssignments, assignableExecutors)
-	slices.SortFunc(shardChanges, needsNewOwnerFirst)
-
-	// A copy of the stored shards, which the changes below are applied to.
-	shardsByExecutor := make(map[string]map[string]struct{}, len(storedAssignments))
+	maxSteps int,
+) assignmentWrites {
+	// The shards each executor holds once the steps so far are written.
+	shardsAfterWrites := make(map[string]map[string]struct{}, len(storedAssignments))
 	for executorID, assignedState := range storedAssignments {
 		shards := make(map[string]struct{}, len(assignedState.AssignedShards))
 		for shardID := range assignedState.AssignedShards {
 			shards[shardID] = struct{}{}
 		}
-		shardsByExecutor[executorID] = shards
+		shardsAfterWrites[executorID] = shards
+	}
+	// The stale executors that no step has deleted yet.
+	remainingStaleExecutors := maps.Clone(staleExecutors)
+
+	writes := assignmentWrites{}
+	for len(writes.steps) < maxSteps {
+		step, deferredShards := nextAssignmentStep(
+			shardsAfterWrites,
+			plannedAssignments,
+			assignableExecutors,
+			remainingStaleExecutors,
+			maxChangedExecutors,
+		)
+		writes.deferredShards = deferredShards
+		stepChangesNothing := len(step.changedAssignments) == 0 && len(step.executorsToDelete) == 0
+		if stepChangesNothing {
+			break
+		}
+		writes.steps = append(writes.steps, step)
+
+		// The next step starts from what this one writes.
+		for executorID, shardIDs := range step.changedAssignments {
+			shardsAfterWrites[executorID] = shardSet(shardIDs)
+		}
+		for _, executorID := range step.executorsToDelete {
+			delete(shardsAfterWrites, executorID)
+			delete(remainingStaleExecutors, executorID)
+		}
+	}
+	return writes
+}
+
+// nextAssignmentStep returns the changes from shardsByExecutor toward plannedAssignments that fit in
+// maxChangedExecutors writes and deletes, and the number of shard changes that did not fit. It moves
+// whole shards, the ones that need a new owner first.
+func nextAssignmentStep(
+	shardsByExecutor map[string]map[string]struct{},
+	plannedAssignments map[string][]string,
+	assignableExecutors map[string]struct{},
+	staleExecutors map[string]struct{},
+	maxChangedExecutors int,
+) (assignmentStep, int) {
+	shardChanges := findShardChanges(shardsByExecutor, plannedAssignments, assignableExecutors)
+	slices.SortFunc(shardChanges, needsNewOwnerFirst)
+
+	// A copy of the current shards, which the changes below are applied to.
+	shardsAfterStep := make(map[string]map[string]struct{}, len(shardsByExecutor))
+	for executorID, shards := range shardsByExecutor {
+		shardsAfterStep[executorID] = maps.Clone(shards)
 	}
 
 	nextStep := assignmentStep{}
+	deferredShards := 0
 	budget := changedExecutorBudget{
 		changedExecutors:    make(map[string]struct{}),
 		maxChangedExecutors: maxChangedExecutors,
 	}
 	for _, change := range shardChanges {
 		if !budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
-			nextStep.deferredShards++
+			deferredShards++
 			continue
 		}
-		applyShardChange(shardsByExecutor, change)
+		applyShardChange(shardsAfterStep, change)
 	}
 
 	// Assignable executors without an assignment record get an empty one.
 	for executorID := range assignableExecutors {
-		if _, hasAssignment := shardsByExecutor[executorID]; hasAssignment {
+		if _, hasAssignment := shardsAfterStep[executorID]; hasAssignment {
 			continue
 		}
 		if budget.tryMarkExecutorsChanged(executorID) {
-			shardsByExecutor[executorID] = make(map[string]struct{})
+			shardsAfterStep[executorID] = make(map[string]struct{})
 		}
 	}
 
 	// Stale executors are deleted once they hold no shards.
 	for executorID := range staleExecutors {
-		if len(shardsByExecutor[executorID]) > 0 {
+		if len(shardsAfterStep[executorID]) > 0 {
 			continue
 		}
 		if budget.tryMarkExecutorsChanged(executorID) {
 			nextStep.executorsToDelete = append(nextStep.executorsToDelete, executorID)
-			delete(shardsByExecutor, executorID)
+			delete(shardsAfterStep, executorID)
 		}
 	}
 
 	nextStep.changedAssignments = make(map[string][]string, len(budget.changedExecutors))
 	for executorID := range budget.changedExecutors {
 		// Executors deleted in this step have no assignment left to write.
-		shards, hasAssignment := shardsByExecutor[executorID]
+		shards, hasAssignment := shardsAfterStep[executorID]
 		if !hasAssignment {
 			continue
 		}
 		nextStep.changedAssignments[executorID] = slices.Collect(maps.Keys(shards))
 	}
-	return nextStep
+	return nextStep, deferredShards
 }
 
 // findShardChanges returns a change for every shard whose planned owner differs from its stored owner.
 func findShardChanges(
-	storedAssignments map[string]store.AssignedState,
+	shardsByExecutor map[string]map[string]struct{},
 	plannedAssignments map[string][]string,
 	assignableExecutors map[string]struct{},
 ) []shardChange {
 	storedOwnersByShard := make(map[string]string)
-	for executorID, assignedState := range storedAssignments {
-		for shardID := range assignedState.AssignedShards {
+	for executorID, shards := range shardsByExecutor {
+		for shardID := range shards {
 			storedOwnersByShard[shardID] = executorID
 		}
 	}
@@ -198,6 +252,14 @@ func needsNewOwnerFirst(a, b shardChange) int {
 		return 1
 	}
 	return cmp.Compare(a.shardID, b.shardID)
+}
+
+func shardSet(shardIDs []string) map[string]struct{} {
+	shards := make(map[string]struct{}, len(shardIDs))
+	for _, shardID := range shardIDs {
+		shards[shardID] = struct{}{}
+	}
+	return shards
 }
 
 func applyShardChange(shardsByExecutor map[string]map[string]struct{}, change shardChange) {

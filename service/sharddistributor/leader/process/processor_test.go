@@ -19,6 +19,7 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common"
 	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/dynamicconfig/dynamicproperties"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
@@ -40,6 +41,7 @@ type testDependencies struct {
 	observedLogs *observer.ObservedLogs
 
 	maxAssignShardsExecutors int
+	maxAssignShardsWrites    int
 }
 
 func setupProcessorTest(t *testing.T) *testDependencies {
@@ -53,6 +55,7 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 		cfg:        config.Namespace{Name: "test-ns", ShardNum: 2, Type: config.NamespaceTypeFixed},
 
 		maxAssignShardsExecutors: 100,
+		maxAssignShardsWrites:    10,
 	}
 	deps.store.EXPECT().MaxAssignShardsExecutors().DoAndReturn(func() int {
 		return deps.maxAssignShardsExecutors
@@ -68,6 +71,9 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 		},
 		FixedShardNum: func(namespace string) int {
 			return 0
+		},
+		MaxAssignShardsWritesPerRebalance: func(...dynamicproperties.FilterOption) int {
+			return deps.maxAssignShardsWrites
 		},
 	}
 
@@ -323,9 +329,65 @@ func TestRebalanceShards_ExecutorStale(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestRebalanceShards_DefersChangesOverStoreLimit(t *testing.T) {
+func TestRebalanceShards_WritesChangesOverStoreLimitInSeveralWrites(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	mocks.maxAssignShardsExecutors = 2
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+
+	now := mocks.timeSource.Now()
+	heartbeats := map[string]store.HeartbeatState{
+		"exec-1":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-2":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-stale": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now.Add(-2 * time.Second)},
+	}
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
+		AssignmentState: store.AssignmentState{
+			ShardAssignments: assignmentsFor("exec-stale", "0", "1"),
+		},
+		Executors: heartbeats}, nil)
+	mocks.election.EXPECT().Guard().Return(store.NopGuard()).Times(2)
+
+	ownersByShard := make(map[string]string)
+	recordOwners := func(request store.AssignShardsRequest) {
+		for executorID, assignedState := range request.ShardAssignments {
+			for shardID := range assignedState.AssignedShards {
+				ownersByShard[shardID] = executorID
+			}
+		}
+	}
+	gomock.InOrder(
+		mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+				// Moving one shard takes both executors the limit allows, so the stale executor keeps the other.
+				require.Len(t, request.ShardAssignments, 2)
+				assert.Len(t, request.ShardAssignments["exec-stale"].AssignedShards, 1)
+				assert.Empty(t, request.ExecutorsToDelete, "the stale executor still holds a shard")
+				recordOwners(request)
+				return nil
+			},
+		),
+		mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+				// The second write moves the other shard and deletes the stale executor it empties.
+				require.Len(t, request.ShardAssignments, 1)
+				assert.Equal(t, []string{"exec-stale"}, request.ExecutorsToDelete)
+				recordOwners(request)
+				return nil
+			},
+		),
+	)
+
+	err := processor.rebalanceShards(context.Background())
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []string{"exec-1", "exec-2"}, slices.Collect(maps.Values(ownersByShard)),
+		"each active executor should own one of the two shards")
+}
+
+func TestRebalanceShards_DefersChangesOverWriteLimit(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	mocks.maxAssignShardsExecutors = 2
+	mocks.maxAssignShardsWrites = 1
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
 	testScope := tally.NewTestScope("test", nil)
 	processor.metricsClient = metrics.NewClient(testScope, metrics.ShardDistributor, metrics.MigrationConfig{})
@@ -344,10 +406,10 @@ func TestRebalanceShards_DefersChangesOverStoreLimit(t *testing.T) {
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
-			// Moving shard 0 takes both executors the limit allows, so shard 1 stays on the stale executor.
+			// The write limit is used up after one move, so the other shard waits for the next rebalance.
 			require.Len(t, request.ShardAssignments, 2)
-			assert.Equal(t, []string{"1"}, slices.Collect(maps.Keys(request.ShardAssignments["exec-stale"].AssignedShards)))
-			assert.Empty(t, request.ExecutorsToDelete, "the stale executor still holds shard 1")
+			assert.Len(t, request.ShardAssignments["exec-stale"].AssignedShards, 1)
+			assert.Empty(t, request.ExecutorsToDelete, "the stale executor still holds a shard")
 			return nil
 		},
 	)
@@ -355,13 +417,39 @@ func TestRebalanceShards_DefersChangesOverStoreLimit(t *testing.T) {
 	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 
-	entries := mocks.observedLogs.FilterMessage("Assignment changes do not fit in one write, deferring the rest to the next round").All()
+	entries := mocks.observedLogs.FilterMessage("Assignment changes do not fit in this rebalance, deferring the rest to the next one").All()
 	require.Len(t, entries, 1)
 	assert.Equal(t, zapcore.InfoLevel, entries[0].Level)
 
 	counters := testScope.Snapshot().Counters()
 	metricTags := "namespace=test-ns,namespace_type=fixed,operation=ShardAssignLoop"
 	assert.Equal(t, int64(1), counters["test.shard_distributor_shard_assign_deferred_shards+"+metricTags].Value())
+}
+
+func TestRebalanceShards_StopsAtFailedWrite(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	mocks.maxAssignShardsExecutors = 2
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+
+	now := mocks.timeSource.Now()
+	heartbeats := map[string]store.HeartbeatState{
+		"exec-1":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-2":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-stale": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now.Add(-2 * time.Second)},
+	}
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
+		AssignmentState: store.AssignmentState{
+			ShardAssignments: assignmentsFor("exec-stale", "0", "1"),
+		},
+		Executors: heartbeats}, nil)
+	mocks.election.EXPECT().Guard().Return(store.NopGuard())
+
+	// The term ends before the first write, so its guard fails and the second step is not written.
+	errTermEnded := errors.New("term ended")
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(errTermEnded)
+
+	err := processor.rebalanceShards(context.Background())
+	assert.ErrorIs(t, err, errTermEnded)
 }
 
 func TestRebalanceShards_NoActiveExecutors(t *testing.T) {

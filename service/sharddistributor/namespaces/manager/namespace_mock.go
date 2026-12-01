@@ -16,6 +16,7 @@ import (
 
 	cache "github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	config "github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	candidate "github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/candidate"
 )
 
 // MockNamespace is a mock of Namespace interface.
@@ -54,6 +55,20 @@ func (m *MockNamespace) Cache() cache.ShardCache {
 func (mr *MockNamespaceMockRecorder) Cache() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cache", reflect.TypeOf((*MockNamespace)(nil).Cache))
+}
+
+// Candidate mocks base method.
+func (m *MockNamespace) Candidate() candidate.Candidate {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Candidate")
+	ret0, _ := ret[0].(candidate.Candidate)
+	return ret0
+}
+
+// Candidate indicates an expected call of Candidate.
+func (mr *MockNamespaceMockRecorder) Candidate() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Candidate", reflect.TypeOf((*MockNamespace)(nil).Candidate))
 }
 
 // Config mocks base method.

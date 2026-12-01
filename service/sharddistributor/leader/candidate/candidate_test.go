@@ -8,15 +8,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/fx"
-	"go.uber.org/fx/fxtest"
 	"go.uber.org/mock/gomock"
-	"go.uber.org/yarpc"
 
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 )
@@ -75,148 +72,28 @@ func (o *closeDrainObserver) SignalUndrain() {
 	o.drainCh = make(chan struct{})
 }
 
-type lifecycleTestElector struct {
-	managerStopped chan struct{}
+func newTestCandidate(
+	logger log.Logger,
+	electionFactory election.Factory,
+	drainObserver clientcommon.DrainSignalObserver,
+) Candidate {
+	namespaceCfg := config.Namespace{Name: "test-namespace"}
+	return New(namespaceCfg, logger, metrics.NewNoopMetricsClient(), electionFactory, drainObserver)
 }
 
-func (e *lifecycleTestElector) Run(ctx context.Context) <-chan bool {
-	leaderCh := make(chan bool)
-	go func() {
-		<-ctx.Done()
-		close(e.managerStopped)
-		close(leaderCh)
-	}()
-	return leaderCh
-}
-
-type lifecycleTestElectionFactory struct {
-	managerStopped chan struct{}
-}
-
-func (f *lifecycleTestElectionFactory) CreateElector(_ context.Context, _ config.Namespace) (election.Elector, error) {
-	return &lifecycleTestElector{
-		managerStopped: f.managerStopped,
-	}, nil
-}
-
-func TestNewManager(t *testing.T) {
-	logger := testlogger.New(t)
+func TestElectorError_StopsCampaign(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	electionFactory := election.NewMockFactory(ctrl)
+	electionFactory.EXPECT().
+		CreateElector(gomock.Any(), config.Namespace{Name: "test-namespace"}).
+		Return(nil, errors.New("elector creation failed"))
 
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := NewManager(ManagerParams{
-		Cfg:             cfg,
-		Logger:          logger,
-		MetricsClient:   metrics.NewNoopMetricsClient(),
-		ElectionFactory: electionFactory,
-		Lifecycle:       fxtest.NewLifecycle(t),
-	})
-
-	assert.NotNil(t, manager)
-	assert.Equal(t, cfg, manager.cfg)
-	assert.Equal(t, 0, len(manager.namespaces))
+	c := newTestCandidate(testlogger.New(t), electionFactory, nil)
+	c.Start()
+	c.Stop()
 }
 
-func TestStartManager(t *testing.T) {
-	logger := testlogger.New(t)
-	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
-
-	leaderCh := make(chan bool)
-	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
-	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
-
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	time.Sleep(10 * time.Millisecond)
-
-	assert.NoError(t, err)
-	assert.Equal(t, 1, len(manager.namespaces))
-	assert.Contains(t, manager.namespaces, "test-namespace")
-
-	manager.Stop()
-}
-
-func TestStartManagerWithElectorError(t *testing.T) {
-	logger := testlogger.New(t)
-	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	expectedErr := errors.New("elector creation failed")
-	electionFactory.EXPECT().CreateElector(gomock.Any(), config.Namespace{Name: "test-namespace"}).Return(nil, expectedErr)
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	assert.NoError(t, err)
-
-	// The goroutine exits on elector creation error
-	manager.Stop()
-}
-
-func TestStopManager(t *testing.T) {
-	logger := testlogger.New(t)
-	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
-
-	leaderCh := make(chan bool)
-	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
-	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
-
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	_ = manager.Start()
-	time.Sleep(10 * time.Millisecond)
-
-	manager.Stop()
-}
-
-func TestStopManager_WaitsForResign(t *testing.T) {
+func TestStop_WaitsForResign(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	electionFactory := election.NewMockFactory(ctrl)
 	elector := election.NewMockElector(ctrl)
@@ -233,18 +110,12 @@ func TestStopManager_WaitsForResign(t *testing.T) {
 		return leaderCh
 	})
 
-	manager := &Manager{
-		cfg:             config.ShardDistribution{Namespaces: []config.Namespace{{Name: "test-namespace"}}},
-		logger:          testlogger.New(t),
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-	require.NoError(t, manager.Start())
+	c := newTestCandidate(testlogger.New(t), electionFactory, nil)
+	c.Start()
 
 	stopped := make(chan struct{})
 	go func() {
-		manager.Stop()
+		c.Stop()
 		close(stopped)
 	}()
 
@@ -281,16 +152,9 @@ func TestDrainSignal_WaitsForResign(t *testing.T) {
 	})
 
 	observer := newCloseDrainObserver()
-	manager := &Manager{
-		cfg:             config.ShardDistribution{Namespaces: []config.Namespace{{Name: "test-namespace"}}},
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		drainObserver:   observer,
-		namespaces:      make(map[string]Candidate),
-	}
-	require.NoError(t, manager.Start())
-	defer manager.Stop()
+	c := newTestCandidate(logger, electionFactory, observer)
+	c.Start()
+	defer c.Stop()
 
 	<-running
 	observer.SignalDrain()
@@ -301,27 +165,8 @@ func TestDrainSignal_WaitsForResign(t *testing.T) {
 	assert.Eventually(t, idle, time.Second, 5*time.Millisecond)
 }
 
-func TestHandleNamespaceAlreadyExists(t *testing.T) {
-	logger := testlogger.New(t)
-	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-
-	manager := &Manager{
-		cfg:             config.ShardDistribution{},
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	manager.namespaces["test-namespace"] = &candidate{}
-
-	err := manager.handleNamespace(config.Namespace{Name: "test-namespace"})
-	assert.ErrorContains(t, err, "namespace test-namespace already running")
-}
-
 func TestRunElection_LeadershipEvents(t *testing.T) {
-	logger := testlogger.New(t)
+	logger, logs := testlogger.NewObserved(t)
 	ctrl := gomock.NewController(t)
 	electionFactory := election.NewMockFactory(ctrl)
 	elector := election.NewMockElector(ctrl)
@@ -330,34 +175,19 @@ func TestRunElection_LeadershipEvents(t *testing.T) {
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
 	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
 
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	require.NoError(t, err)
+	c := newTestCandidate(logger, electionFactory, nil)
+	c.Start()
 
 	leaderCh <- true
-	time.Sleep(10 * time.Millisecond)
-
 	leaderCh <- false
-	time.Sleep(10 * time.Millisecond)
+	c.Stop()
 
-	manager.Stop()
+	assert.Equal(t, 1, logs.FilterMessage("Became leader for namespace").Len())
+	assert.Equal(t, 1, logs.FilterMessage("Lost leadership for namespace").Len())
 }
 
 func TestDrainSignal_TriggersResign(t *testing.T) {
-	logger := testlogger.New(t)
+	logger, logs := testlogger.NewObserved(t)
 	ctrl := gomock.NewController(t)
 	electionFactory := election.NewMockFactory(ctrl)
 	elector := election.NewMockElector(ctrl)
@@ -367,39 +197,21 @@ func TestDrainSignal_TriggersResign(t *testing.T) {
 	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
 
 	observer := newCloseDrainObserver()
-
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		drainObserver:   observer,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	require.NoError(t, err)
+	c := newTestCandidate(logger, electionFactory, observer)
+	c.Start()
 
 	// Wait for the elector to be running
 	leaderCh <- true
-	time.Sleep(10 * time.Millisecond)
 
-	// Close drain channel — all handlers see it
 	observer.SignalDrain()
-	time.Sleep(50 * time.Millisecond)
+	assert.Eventually(t, func() bool {
+		return logs.FilterMessage("Entering idle state (drained)").Len() == 1
+	}, time.Second, 10*time.Millisecond)
 
-	// Handler should be in an idle state
-	manager.Stop()
+	c.Stop()
 }
 
-func TestDrainSignal_NilDrainObserver(t *testing.T) {
-	logger := testlogger.New(t)
+func TestStopBeforeDrain(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	electionFactory := election.NewMockFactory(ctrl)
 	elector := election.NewMockElector(ctrl)
@@ -408,60 +220,12 @@ func TestDrainSignal_NilDrainObserver(t *testing.T) {
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
 	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
 
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
+	c := newTestCandidate(testlogger.New(t), electionFactory, newCloseDrainObserver())
+	c.Start()
 
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	require.NoError(t, err)
-
-	assert.Nil(t, manager.drainObserver)
-
-	manager.Stop()
-}
-
-func TestDrainSignal_ManagerStopsBeforeDrain(t *testing.T) {
-	logger := testlogger.New(t)
-	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
-
-	leaderCh := make(chan bool)
-	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
-	elector.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh))
-
-	observer := newCloseDrainObserver()
-
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		drainObserver:   observer,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	require.NoError(t, err)
-
-	// Stop before drain fires
-	manager.Stop()
+	// Wait for the elector to be running
+	leaderCh <- true
+	c.Stop()
 }
 
 func TestDrainThenUndrain_ResumesElection(t *testing.T) {
@@ -482,85 +246,26 @@ func TestDrainThenUndrain_ResumesElection(t *testing.T) {
 	elector2.EXPECT().Run(gomock.Any()).DoAndReturn(mockElectorRun(leaderCh2))
 
 	observer := newCloseDrainObserver()
+	c := newTestCandidate(logger, electionFactory, observer)
+	c.Start()
 
-	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{
-			{Name: "test-namespace"},
-		},
-	}
-
-	manager := &Manager{
-		cfg:             cfg,
-		logger:          logger,
-		metricsClient:   metrics.NewNoopMetricsClient(),
-		electionFactory: electionFactory,
-		drainObserver:   observer,
-		namespaces:      make(map[string]Candidate),
-	}
-
-	err := manager.Start()
-	require.NoError(t, err)
-
-	// Phase 1: elector1 running, verify it becomes leader
+	// Phase 1: elector1 running
 	leaderCh1 <- true
-	time.Sleep(10 * time.Millisecond)
-	assert.Equal(t, 1, logs.FilterMessage("Became leader for namespace").Len(), "expected leader elected in phase 1")
 
 	// Drain - elector1 resigns
 	observer.SignalDrain()
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, 1, logs.FilterMessage("Drain signal received, resigning from election").Len())
+	assert.Eventually(t, func() bool {
+		return logs.FilterMessage("Entering idle state (drained)").Len() == 1
+	}, time.Second, 10*time.Millisecond)
 
 	// Undrain - elector2 created, campaign again
 	observer.SignalUndrain()
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, 1, logs.FilterMessage("Undrain signal received, resuming election").Len())
 
-	// Phase 2: verify elector2 is running and becomes leader after undrain
+	// Phase 2: elector2 receives leadership only if the candidate campaigns again
 	leaderCh2 <- true
-	time.Sleep(10 * time.Millisecond)
+	c.Stop()
+
+	assert.Equal(t, 1, logs.FilterMessage("Drain signal received, resigning from election").Len())
+	assert.Equal(t, 1, logs.FilterMessage("Undrain signal received, resuming election").Len())
 	assert.Equal(t, 2, logs.FilterMessage("Became leader for namespace").Len(), "expected leader elected in both phases")
-
-	manager.Stop()
-}
-
-func TestManagerStopsBeforeDispatcher(t *testing.T) {
-	managerStopped := make(chan struct{})
-	dispatcherConstructed := false
-
-	app := fxtest.New(t,
-		fx.Provide(
-			func() config.ShardDistribution {
-				return config.ShardDistribution{
-					Namespaces: []config.Namespace{{Name: "test-namespace"}},
-				}
-			},
-			func() log.Logger { return testlogger.New(t) },
-			func() metrics.Client { return metrics.NewNoopMetricsClient() },
-			func() election.Factory {
-				return &lifecycleTestElectionFactory{managerStopped: managerStopped}
-			},
-			func(lifecycle fx.Lifecycle) yarpc.ClientConfig {
-				dispatcherConstructed = true
-				lifecycle.Append(fx.Hook{
-					OnStop: func(context.Context) error {
-						select {
-						case <-managerStopped:
-							return nil
-						case <-time.After(time.Second):
-							return errors.New("dispatcher stopped before manager")
-						}
-					},
-				})
-				return &yarpc.Dispatcher{}
-			},
-		),
-		Module,
-	)
-
-	app.RequireStart().RequireStop()
-
-	// fx skips constructors nothing depends on, so without this the test would
-	// pass vacuously if ManagerParams ever dropped the dispatcher dependency.
-	require.True(t, dispatcherConstructed, "manager must depend on the dispatcher to order its shutdown against it")
 }

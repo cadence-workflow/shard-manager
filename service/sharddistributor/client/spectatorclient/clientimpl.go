@@ -9,11 +9,10 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/client/sharddistributor"
 	"github.com/cadence-workflow/shard-manager/common/types"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon/tag"
 )
 
-// ErrNoShardNum means the shard distributor sent no shard count, so keys cannot be hashed onto shards.
+// ErrNoShardNum means the shard distributor sent no shard count for the namespace.
 // Retrying does not help until the shard distributor is upgraded.
 var ErrNoShardNum = errors.New("shard distributor sent no shard count for the namespace")
 
@@ -90,13 +89,13 @@ func (s *spectatorImpl) GetShardOwner(ctx context.Context, shardKey string) (*Sh
 	}, nil
 }
 
-func (s *spectatorImpl) GetShardOwnerByKey(ctx context.Context, key string) (*ShardOwner, error) {
+func (s *spectatorImpl) GetShardNum(ctx context.Context) (int64, error) {
 	shardNum, err := s.registry.getShardNum(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("lookup shard count: %w", err)
+		return 0, fmt.Errorf("lookup shard count: %w", err)
 	}
 	if shardNum == 0 {
-		return nil, fmt.Errorf("namespace %s: %w", s.namespace, ErrNoShardNum)
+		return 0, fmt.Errorf("namespace %s: %w", s.namespace, ErrNoShardNum)
 	}
-	return s.GetShardOwner(ctx, clientcommon.ShardKeyToShardID(key, shardNum))
+	return shardNum, nil
 }

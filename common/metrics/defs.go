@@ -334,7 +334,7 @@ const (
 	ShardDistributorAssignLoopMovedShardLoad
 	// ShardDistributorAssignLoopDroppedDrainedShards counts drained shards taken away from an executor in a rebalance cycle
 	ShardDistributorAssignLoopDroppedDrainedShards
-	// ShardDistributorAssignLoopDeferredShards counts shard changes left for a later rebalance cycle because they did not fit in the writes of this one
+	// ShardDistributorAssignLoopDeferredShards counts shard changes left for a later rebalance cycle because they did not fit in this cycle's writes
 	ShardDistributorAssignLoopDeferredShards
 	// ShardDistributorDrainedShards tracks how many shards are currently drained in the namespace
 	ShardDistributorDrainedShards

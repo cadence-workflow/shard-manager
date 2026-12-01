@@ -567,12 +567,12 @@ func findShardsToReassign(
 	return shardsToReassign, currentAssignments
 }
 
-// findExecutorsToUnassign returns the non-assignable executors that still hold shards, for logging.
+// findExecutorsToUnassign returns the executors that are not assignable but still hold shards, for logging.
 func findExecutorsToUnassign(namespaceState *store.NamespaceState, assignableExecutors map[string]struct{}, staleExecutors map[string]struct{}) map[string]struct{} {
 	executorsToUnassign := make(map[string]struct{})
 
 	for executorID, state := range namespaceState.ShardAssignments {
-		// An already-emptied record has nothing left to log.
+		// A record that is already empty has nothing left to log.
 		if len(state.AssignedShards) == 0 {
 			continue
 		}

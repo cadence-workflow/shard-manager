@@ -1,4 +1,4 @@
-package namespace
+package candidate
 
 import (
 	"context"
@@ -47,7 +47,7 @@ type Manager struct {
 	namespaces      map[string]Candidate
 }
 
-type namespaceHandler struct {
+type candidate struct {
 	logger          log.Logger
 	leaderScope     metrics.Scope
 	electionFactory election.Factory
@@ -57,7 +57,7 @@ type namespaceHandler struct {
 	cleanupWg       sync.WaitGroup
 }
 
-var _ Candidate = (*namespaceHandler)(nil)
+var _ Candidate = (*candidate)(nil)
 
 type ManagerParams struct {
 	fx.In
@@ -104,9 +104,9 @@ func (m *Manager) Start() error {
 
 // Stop stops all namespace handlers and waits until their electors have resigned.
 func (m *Manager) Stop() {
-	for ns, candidate := range m.namespaces {
+	for ns, c := range m.namespaces {
 		m.logger.Info("Waiting for namespace handler to stop", tag.ShardNamespace(ns))
-		candidate.Stop()
+		c.Stop()
 	}
 }
 
@@ -116,23 +116,23 @@ func (m *Manager) handleNamespace(namespaceCfg config.Namespace) error {
 		return fmt.Errorf("namespace %s already running", namespaceCfg.Name)
 	}
 
-	candidate := NewCandidate(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
-	m.namespaces[namespaceCfg.Name] = candidate
-	candidate.Start()
+	c := New(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
+	m.namespaces[namespaceCfg.Name] = c
+	c.Start()
 
 	return nil
 }
 
-// NewCandidate creates a candidate for the namespace. drainObserver may be nil,
+// New creates a candidate for the namespace. drainObserver may be nil,
 // in which case the candidate never steps back from the election.
-func NewCandidate(
+func New(
 	namespaceCfg config.Namespace,
 	logger log.Logger,
 	metricsClient metrics.Client,
 	electionFactory election.Factory,
 	drainObserver clientcommon.DrainSignalObserver,
 ) Candidate {
-	return &namespaceHandler{
+	return &candidate{
 		logger: logger.WithTags(tag.ShardNamespace(namespaceCfg.Name)),
 		leaderScope: metricsClient.Scope(
 			metrics.ShardDistributorLeaderScope,
@@ -144,32 +144,32 @@ func NewCandidate(
 	}
 }
 
-func (h *namespaceHandler) Start() {
+func (c *candidate) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
-	h.cancel = cancel
-	h.cleanupWg.Add(1)
-	go h.runElection(ctx)
+	c.cancel = cancel
+	c.cleanupWg.Add(1)
+	go c.runElection(ctx)
 }
 
-func (h *namespaceHandler) Stop() {
-	h.cancel()
-	h.cleanupWg.Wait()
+func (c *candidate) Stop() {
+	c.cancel()
+	c.cleanupWg.Wait()
 }
 
 // runElection drives the election state machine for a namespace.
 // It starts in the campaigning state and follows state transitions
 // until a state returns nil (stop).
-func (h *namespaceHandler) runElection(ctx context.Context) {
-	defer h.cleanupWg.Done()
+func (c *candidate) runElection(ctx context.Context) {
+	defer c.cleanupWg.Done()
 
-	for state := h.campaigning; state != nil; {
+	for state := c.campaigning; state != nil; {
 		state = state(ctx)
 	}
 }
 
-func (h *namespaceHandler) drainChannel() <-chan struct{} {
-	if h.drainObserver != nil {
-		return h.drainObserver.Drain()
+func (c *candidate) drainChannel() <-chan struct{} {
+	if c.drainObserver != nil {
+		return c.drainObserver.Drain()
 	}
 	return nil
 }
@@ -189,9 +189,9 @@ func (r electorRun) stop() {
 	}
 }
 
-func (h *namespaceHandler) startElection(ctx context.Context) (electorRun, error) {
+func (c *candidate) startElection(ctx context.Context) (electorRun, error) {
 	electorCtx, cancel := context.WithCancel(ctx)
-	elector, err := h.electionFactory.CreateElector(electorCtx, h.namespaceCfg)
+	elector, err := c.electionFactory.CreateElector(electorCtx, c.namespaceCfg)
 	if err != nil {
 		cancel()
 		return electorRun{}, err
@@ -200,24 +200,24 @@ func (h *namespaceHandler) startElection(ctx context.Context) (electorRun, error
 }
 
 // campaigning creates an elector and participates in leader election.
-// Transitions: h.idle on drain, h.campaigning on recoverable error, nil on stop.
-func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
-	h.logger.Info("Entering campaigning state")
+// Transitions: c.idle on drain, c.campaigning on recoverable error, nil on stop.
+func (c *candidate) campaigning(ctx context.Context) stateFn {
+	c.logger.Info("Entering campaigning state")
 
-	defer h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
+	defer c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
 
-	drainCh := h.drainChannel()
+	drainCh := c.drainChannel()
 
 	select {
 	case <-drainCh:
-		h.logger.Info("Drain signal detected before election start")
-		return h.idle
+		c.logger.Info("Drain signal detected before election start")
+		return c.idle
 	default:
 	}
 
-	run, err := h.startElection(ctx)
+	run, err := c.startElection(ctx)
 	if err != nil {
-		h.logger.Error("Failed to create elector", tag.Error(err))
+		c.logger.Error("Failed to create elector", tag.Error(err))
 		return nil
 	}
 	// Every transition out of campaigning waits for the resign, so the next
@@ -233,42 +233,42 @@ func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
 		case <-ctx.Done():
 			return nil
 		case <-drainCh:
-			h.logger.Info("Drain signal received, resigning from election")
-			return h.idle
+			c.logger.Info("Drain signal received, resigning from election")
+			return c.idle
 		case isLeader, ok = <-run.leaderCh:
 			if !ok {
 				// in most cases leader channel is closed among with ctx.Done()
 				if ctx.Err() != nil {
 					return nil
 				}
-				h.logger.Error("Election channel closed unexpectedly")
-				return h.campaigning
+				c.logger.Error("Election channel closed unexpectedly")
+				return c.campaigning
 			}
 			if isLeader {
-				h.logger.Debug("Became leader for namespace")
-				h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 1)
+				c.logger.Debug("Became leader for namespace")
+				c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 1)
 			} else {
-				h.logger.Debug("Lost leadership for namespace")
-				h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
+				c.logger.Debug("Lost leadership for namespace")
+				c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
 			}
 		case <-metricsTicker.C:
 			if isLeader {
-				h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 1)
+				c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 1)
 			} else {
-				h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
+				c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
 			}
 		}
 	}
 }
 
 // idle waits for an undrain signal to resume campaigning.
-// Transitions: h.campaigning on undrain, nil on stop.
-func (h *namespaceHandler) idle(ctx context.Context) stateFn {
-	h.logger.Info("Entering idle state (drained)")
+// Transitions: c.campaigning on undrain, nil on stop.
+func (c *candidate) idle(ctx context.Context) stateFn {
+	c.logger.Info("Entering idle state (drained)")
 
 	var undrainCh <-chan struct{}
-	if h.drainObserver != nil {
-		undrainCh = h.drainObserver.Undrain()
+	if c.drainObserver != nil {
+		undrainCh = c.drainObserver.Undrain()
 	}
 
 	metricsTicker := time.NewTicker(10 * time.Second)
@@ -279,10 +279,10 @@ func (h *namespaceHandler) idle(ctx context.Context) stateFn {
 		case <-ctx.Done():
 			return nil
 		case <-undrainCh:
-			h.logger.Info("Undrain signal received, resuming election")
-			return h.campaigning
+			c.logger.Info("Undrain signal received, resuming election")
+			return c.campaigning
 		case <-metricsTicker.C:
-			h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
+			c.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
 		}
 	}
 }

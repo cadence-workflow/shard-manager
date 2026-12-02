@@ -1,4 +1,4 @@
-package namespace
+package candidate
 
 import (
 	"context"
@@ -314,7 +314,7 @@ func TestHandleNamespaceAlreadyExists(t *testing.T) {
 		namespaces:      make(map[string]Candidate),
 	}
 
-	manager.namespaces["test-namespace"] = &namespaceHandler{}
+	manager.namespaces["test-namespace"] = &candidate{}
 
 	err := manager.handleNamespace(config.Namespace{Name: "test-namespace"})
 	assert.ErrorContains(t, err, "namespace test-namespace already running")

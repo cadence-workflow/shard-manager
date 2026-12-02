@@ -25,9 +25,6 @@ type ShardCache interface {
 	// if the shard is drained.
 	GetShardOwner(ctx context.Context, shardID string) (*store.ShardOwner, error)
 
-	// GetExecutor retrieves an executor.
-	GetExecutor(ctx context.Context, executorID string) (*store.ShardOwner, error)
-
 	// GetShardAssignments returns a snapshot of assignments and drained shards.
 	GetShardAssignments() store.AssignmentSnapshot
 

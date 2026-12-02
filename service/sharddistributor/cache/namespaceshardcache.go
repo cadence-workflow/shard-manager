@@ -14,7 +14,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
-	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -63,7 +62,6 @@ type shardCache struct {
 	// refreshOperationTimeout.
 	refreshTimeout time.Duration
 
-	metricsClient metrics.Client
 	// rangeCover is the last valid range cover read, nil until one is loaded.
 	rangeCover *store.RangeCover
 }
@@ -71,11 +69,11 @@ type shardCache struct {
 var _ ShardCache = (*shardCache)(nil)
 
 // NewShardCache builds the cache of one namespace.
-func NewShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource, metricsClient metrics.Client) ShardCache {
-	return newShardCache(namespace, executorStore, logger, timeSource, metricsClient)
+func NewShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) ShardCache {
+	return newShardCache(namespace, executorStore, logger, timeSource)
 }
 
-func newShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource, metricsClient metrics.Client) *shardCache {
+func newShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) *shardCache {
 	return &shardCache{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
@@ -87,7 +85,6 @@ func newShardCache(namespace string, executorStore store.Store, logger log.Logge
 		pubSub:           newExecutorStatePubSub(),
 		timeSource:       timeSource,
 		refreshTimeout:   refreshOperationTimeout,
-		metricsClient:    metricsClient,
 	}
 }
 
@@ -358,8 +355,6 @@ func (c *shardCache) updateRangeCoverLocked(ranges []*store.RangeAssignment) {
 
 	cover, err := store.NewRangeCover(ranges)
 	if err != nil {
-		c.metricsClient.Scope(metrics.ShardDistributorRangeCoverScope, metrics.NamespaceTag(c.namespace)).
-			IncCounter(metrics.ShardDistributorRangeCoverInvalid)
 		c.logger.Error("invalid range cover, keeping the previous one", tag.Error(err))
 		return
 	}

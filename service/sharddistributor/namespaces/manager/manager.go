@@ -8,7 +8,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
-	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
@@ -33,13 +32,12 @@ type Manager struct {
 type Params struct {
 	fx.In
 
-	Registry      *namespaces.Registry
-	Store         store.Store
-	Config        *config.Config
-	Logger        log.Logger
-	TimeSource    clock.TimeSource
-	MetricsClient metrics.Client
-	Lifecycle     fx.Lifecycle
+	Registry   *namespaces.Registry
+	Store      store.Store
+	Config     *config.Config
+	Logger     log.Logger
+	TimeSource clock.TimeSource
+	Lifecycle  fx.Lifecycle
 }
 
 // New builds every namespace in the registry and ties their start and stop to
@@ -47,7 +45,7 @@ type Params struct {
 func New(p Params) *Manager {
 	var namespaces []Namespace
 	for _, nsCfg := range p.Registry.List() {
-		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource, p.MetricsClient)
+		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource)
 		fixedShardNum := p.Config.FixedShardNum
 		namespaces = append(namespaces, newNamespace(nsCfg, fixedShardNum, shardCache))
 	}

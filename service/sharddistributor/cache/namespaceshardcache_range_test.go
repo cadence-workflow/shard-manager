@@ -40,7 +40,7 @@ func TestShardCache_RangeCoverFollowsNamespaceState(t *testing.T) {
 		{name: "invalid first cover is not served", next: invalid, nextRev: 3, wantApplied: true, wantLog: true},
 		{name: "newer cover replaces the previous one", initial: testCover(t, "old"), next: testCover(t, "new"), nextRev: 3, wantApplied: true, wantOwner: "new"},
 		{name: "invalid cover keeps the previous one", initial: testCover(t, "old"), next: invalid, nextRev: 3, wantApplied: true, wantOwner: "old", wantLog: true},
-		{name: "cover disappearing keeps the previous one", initial: testCover(t, "old"), next: []*store.RangeAssignment{}, nextRev: 3, wantApplied: true, wantOwner: "old", wantLog: true},
+		{name: "deleted cover is cleared", initial: testCover(t, "old"), next: []*store.RangeAssignment{}, nextRev: 3, wantApplied: true},
 		{name: "stale snapshot is dropped whole", initial: testCover(t, "old"), next: testCover(t, "stale"), nextRev: 1, wantOwner: "old"},
 	}
 

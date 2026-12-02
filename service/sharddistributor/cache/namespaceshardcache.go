@@ -62,7 +62,7 @@ type shardCache struct {
 	// refreshOperationTimeout.
 	refreshTimeout time.Duration
 
-	// rangeCover is the last valid range cover read, nil until one is loaded.
+	// rangeCover is the last valid range cover read, nil while no ranges are stored or none was valid.
 	rangeCover *store.RangeCover
 }
 
@@ -345,11 +345,12 @@ func (c *shardCache) replaceNamespaceState(
 	return true
 }
 
-// updateRangeCoverLocked keeps the previous cover when ranges do not form a valid one.
-// The caller must hold the lock.
+// updateRangeCoverLocked clears the cover when no ranges are stored and keeps the previous one
+// when they do not form a valid one. The caller must hold the lock.
 func (c *shardCache) updateRangeCoverLocked(ranges []*store.RangeAssignment) {
-	// No cover has been written yet.
-	if len(ranges) == 0 && c.rangeCover == nil {
+	// The read is at one revision, so an empty one means no ranges are stored.
+	if len(ranges) == 0 {
+		c.rangeCover = nil
 		return
 	}
 

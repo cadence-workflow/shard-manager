@@ -41,7 +41,6 @@ type shardCache struct {
 	sync.RWMutex
 
 	shardToExecutor  map[string]*store.ShardOwner   // shardID -> shardOwner
-	shardOwners      map[string]*store.ShardOwner   // executorID -> shardOwner
 	executorToShards map[*store.ShardOwner][]string // executor -> shardIDs
 	drainedShards    map[string]struct{}            // set of shard IDs marked drained
 	lastRevision     int64                          // etcd store revision of the last applied snapshot
@@ -77,7 +76,6 @@ func newShardCache(namespace string, executorStore store.Store, logger log.Logge
 	return &shardCache{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
-		shardOwners:      make(map[string]*store.ShardOwner),
 		drainedShards:    make(map[string]struct{}),
 		namespace:        namespace,
 		logger:           logger.WithTags(tag.ShardNamespace(namespace)),
@@ -119,9 +117,9 @@ func (c *shardCache) GetShardOwner(ctx context.Context, shardID string) (*store.
 		return nil, store.ErrShardDrained
 	}
 
-	shardOwner, err := c.getShardOwnerInMap(ctx, &c.shardToExecutor, shardID)
+	shardOwner, err := c.lookupShardOwner(ctx, shardID)
 	if err != nil {
-		return nil, fmt.Errorf("get shard owner in map: %w", err)
+		return nil, fmt.Errorf("lookup shard owner: %w", err)
 	}
 	if shardOwner != nil {
 		return shardOwner, nil
@@ -152,18 +150,6 @@ func (c *shardCache) lookupDrained(shardID string) (drained, loaded bool) {
 
 	_, drained = c.drainedShards[shardID]
 	return drained, c.lastRevision > 0
-}
-
-func (c *shardCache) GetExecutor(ctx context.Context, executorID string) (*store.ShardOwner, error) {
-	shardOwner, err := c.getShardOwnerInMap(ctx, &c.shardOwners, executorID)
-	if err != nil {
-		return nil, fmt.Errorf("get shard owner in map: %w", err)
-	}
-	if shardOwner != nil {
-		return shardOwner, nil
-	}
-
-	return nil, store.ErrExecutorNotFound
 }
 
 func (c *shardCache) Subscribe() (<-chan struct{}, func()) {
@@ -312,7 +298,7 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, shardOwners, state.DrainedShards, state.Ranges)
+	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, state.DrainedShards, state.Ranges)
 }
 
 func (c *shardCache) replaceNamespaceState(
@@ -320,7 +306,6 @@ func (c *shardCache) replaceNamespaceState(
 	assignmentRevision int64,
 	shardToExecutor map[string]*store.ShardOwner,
 	executorState map[*store.ShardOwner][]string,
-	shardOwners map[string]*store.ShardOwner,
 	drainedShards map[string]struct{},
 	ranges []*store.RangeAssignment,
 ) bool {
@@ -339,7 +324,6 @@ func (c *shardCache) replaceNamespaceState(
 	c.assignmentRev = assignmentRevision
 	c.shardToExecutor = shardToExecutor
 	c.executorToShards = executorState
-	c.shardOwners = shardOwners
 	c.drainedShards = drainedShards
 	c.updateRangeCoverLocked(ranges)
 	return true
@@ -375,11 +359,11 @@ func getOrCreateShardOwner(shardOwners map[string]*store.ShardOwner, executorID 
 	return shardOwner
 }
 
-// getShardOwnerInMap retrieves a shard owner from the map if it exists, otherwise it refreshes the cache and tries again
-// it takes a pointer to the map. When the cache is refreshed, the map is updated, so we need to pass a pointer to the map
-func (c *shardCache) getShardOwnerInMap(ctx context.Context, m *map[string]*store.ShardOwner, key string) (*store.ShardOwner, error) {
+// lookupShardOwner returns the owner of the shard. On a miss it refreshes the cache and
+// looks again, and it returns nil when the shard still has no owner.
+func (c *shardCache) lookupShardOwner(ctx context.Context, shardID string) (*store.ShardOwner, error) {
 	c.RLock()
-	shardOwner, ok := (*m)[key]
+	shardOwner, ok := c.shardToExecutor[shardID]
 	c.RUnlock()
 	if ok {
 		return shardOwner, nil
@@ -390,7 +374,7 @@ func (c *shardCache) getShardOwnerInMap(ctx context.Context, m *map[string]*stor
 	}
 
 	c.RLock()
-	shardOwner, ok = (*m)[key]
+	shardOwner, ok = c.shardToExecutor[shardID]
 	c.RUnlock()
 	if ok {
 		return shardOwner, nil

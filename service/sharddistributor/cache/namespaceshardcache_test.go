@@ -300,6 +300,7 @@ func seedState(c *shardCache, revision int64, executorID, shardID string) {
 		map[string]*store.ShardOwner{shardID: owner},
 		map[*store.ShardOwner][]string{owner: {shardID}},
 		map[string]struct{}{shardID: {}},
+		nil,
 	)
 }
 

@@ -60,6 +60,9 @@ type shardCache struct {
 	// refreshTimeout bounds an in-flight refresh; defaults to
 	// refreshOperationTimeout.
 	refreshTimeout time.Duration
+
+	// rangeCover is the last valid range cover read, nil while no ranges are stored or none was valid.
+	rangeCover *store.RangeCover
 }
 
 var _ ShardCache = (*shardCache)(nil)
@@ -260,12 +263,12 @@ func (c *shardCache) snapshotLocked() store.AssignmentSnapshot {
 	return store.AssignmentSnapshot{
 		ExecutorToShards:   shardAssignments,
 		DrainedShards:      maps.Clone(c.drainedShards),
+		RangeCover:         c.rangeCover,
 		AssignmentRevision: c.assignmentRev,
 	}
 }
 
-// refreshNamespaceState reads every keyspace the cache tracks in one store call, so both
-// the executor state and the drained set advance together under a single store revision.
+// refreshNamespaceState reads every keyspace the cache tracks at one store revision.
 func (c *shardCache) refreshNamespaceState(ctx context.Context) (bool, error) {
 	state, err := c.executorStore.GetAssignmentState(ctx, c.namespace)
 	if err != nil {
@@ -295,7 +298,7 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, state.DrainedShards)
+	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, state.DrainedShards, state.Ranges)
 }
 
 func (c *shardCache) replaceNamespaceState(
@@ -304,6 +307,7 @@ func (c *shardCache) replaceNamespaceState(
 	shardToExecutor map[string]*store.ShardOwner,
 	executorState map[*store.ShardOwner][]string,
 	drainedShards map[string]struct{},
+	ranges []*store.RangeAssignment,
 ) bool {
 	c.Lock()
 	defer c.Unlock()
@@ -321,7 +325,25 @@ func (c *shardCache) replaceNamespaceState(
 	c.shardToExecutor = shardToExecutor
 	c.executorToShards = executorState
 	c.drainedShards = drainedShards
+	c.updateRangeCoverLocked(ranges)
 	return true
+}
+
+// updateRangeCoverLocked clears the cover when no ranges are stored and keeps the previous one
+// when they do not form a valid one. The caller must hold the lock.
+func (c *shardCache) updateRangeCoverLocked(ranges []*store.RangeAssignment) {
+	// The read is at one revision, so an empty one means no ranges are stored.
+	if len(ranges) == 0 {
+		c.rangeCover = nil
+		return
+	}
+
+	cover, err := store.NewRangeCover(ranges)
+	if err != nil {
+		c.logger.Error("invalid range cover, keeping the previous one", tag.Error(err))
+		return
+	}
+	c.rangeCover = cover
 }
 
 // getOrCreateShardOwner retrieves an existing ShardOwner from the map or creates a new one if it doesn't exist

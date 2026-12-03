@@ -298,7 +298,7 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, state.DrainedShards, state.Ranges)
+	return c.replaceNamespaceState(state.Revision, state.AssignmentRevision, shardToExecutor, executorState, shardOwners, state.DrainedShards, state.Ranges)
 }
 
 func (c *shardCache) replaceNamespaceState(
@@ -306,6 +306,7 @@ func (c *shardCache) replaceNamespaceState(
 	assignmentRevision int64,
 	shardToExecutor map[string]*store.ShardOwner,
 	executorState map[*store.ShardOwner][]string,
+	shardOwners map[string]*store.ShardOwner,
 	drainedShards map[string]struct{},
 	ranges []*store.RangeAssignment,
 ) bool {
@@ -323,10 +324,28 @@ func (c *shardCache) replaceNamespaceState(
 	c.lastRevision = storeRevision
 	c.assignmentRev = assignmentRevision
 	c.shardToExecutor = shardToExecutor
-	c.executorToShards = executorState
 	c.drainedShards = drainedShards
 	c.updateRangeCoverLocked(ranges)
+	c.addRangeOwnersLocked(executorState, shardOwners)
+	c.executorToShards = executorState
 	return true
+}
+
+// addRangeOwnersLocked adds each owner in the cover updateRangeCoverLocked kept, keeping its discrete shards.
+// An owner with no metadata record is skipped, since a client could not route to it.
+func (c *shardCache) addRangeOwnersLocked(executorState map[*store.ShardOwner][]string, owners map[string]*store.ShardOwner) {
+	if c.rangeCover == nil {
+		return
+	}
+	for _, r := range c.rangeCover.Ranges() {
+		owner, ok := owners[r.ExecutorID]
+		if !ok {
+			continue
+		}
+		if _, ok := executorState[owner]; !ok {
+			executorState[owner] = nil
+		}
+	}
 }
 
 // updateRangeCoverLocked clears the cover when no ranges are stored and keeps the previous one

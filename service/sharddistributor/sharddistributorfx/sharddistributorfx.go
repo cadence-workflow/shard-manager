@@ -11,8 +11,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/handler"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/candidate"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/namespace"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/process"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
@@ -27,7 +27,7 @@ import (
 // The caller is responsible for registering procedures on the dispatcher.
 var Module = fx.Module("sharddistributor",
 	namespaces.Module,
-	namespace.Module,
+	candidate.Module,
 	election.Module,
 	process.Module,
 	manager.Module,

@@ -10,7 +10,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -34,7 +33,6 @@ type Params struct {
 
 	Registry   *namespaces.Registry
 	Store      store.Store
-	Config     *config.Config
 	Logger     log.Logger
 	TimeSource clock.TimeSource
 	Lifecycle  fx.Lifecycle
@@ -46,8 +44,7 @@ func New(p Params) *Manager {
 	var namespaces []Namespace
 	for _, nsCfg := range p.Registry.List() {
 		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource)
-		fixedShardNum := p.Config.FixedShardNum
-		namespaces = append(namespaces, newNamespace(nsCfg, fixedShardNum, shardCache))
+		namespaces = append(namespaces, newNamespace(nsCfg, shardCache))
 	}
 
 	m := newManager(p.Logger, namespaces)

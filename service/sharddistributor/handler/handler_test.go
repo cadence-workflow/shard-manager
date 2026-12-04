@@ -315,6 +315,7 @@ func TestWatchNamespaceState(t *testing.T) {
 		assert.Equal(t, "executor-1", resp.Executors[0].ExecutorID)
 		assert.Equal(t, []string{"shard-drained"}, resp.DrainedShardKeys)
 		assert.Equal(t, int64(5), resp.AssignmentRevision)
+		assert.Equal(t, int64(2), resp.ShardNum)
 		return nil
 	})
 
@@ -393,7 +394,7 @@ func TestGetNamespaceStateIfNewer(t *testing.T) {
 			newer:     true,
 			want: &types.GetNamespaceStateIfNewerResponse{
 				AssignmentRevision: 43,
-				State:              &types.WatchNamespaceStateResponse{Executors: []*types.ExecutorShardAssignment{}, DrainedShardKeys: []string{"shard-1"}, AssignmentRevision: 43},
+				State:              &types.WatchNamespaceStateResponse{Executors: []*types.ExecutorShardAssignment{}, DrainedShardKeys: []string{"shard-1"}, AssignmentRevision: 43, ShardNum: 2},
 			},
 		},
 		{name: "unknown namespace", namespace: "unknown", wantErr: &types.NamespaceNotFoundError{Namespace: "unknown"}},

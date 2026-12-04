@@ -40,6 +40,21 @@ func (m *MockSpectator) EXPECT() *MockSpectatorMockRecorder {
 	return m.recorder
 }
 
+// GetShardNum mocks base method.
+func (m *MockSpectator) GetShardNum(ctx context.Context) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetShardNum", ctx)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetShardNum indicates an expected call of GetShardNum.
+func (mr *MockSpectatorMockRecorder) GetShardNum(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetShardNum", reflect.TypeOf((*MockSpectator)(nil).GetShardNum), ctx)
+}
+
 // GetShardOwner mocks base method.
 func (m *MockSpectator) GetShardOwner(ctx context.Context, shardKey string) (*ShardOwner, error) {
 	m.ctrl.T.Helper()

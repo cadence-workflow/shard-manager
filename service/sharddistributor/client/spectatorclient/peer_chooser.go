@@ -3,14 +3,10 @@ package spectatorclient
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync"
-	"time"
 
 	"go.uber.org/fx"
 	"go.uber.org/yarpc/api/peer"
 	"go.uber.org/yarpc/api/transport"
-	"go.uber.org/yarpc/peer/hostport"
 	"go.uber.org/yarpc/pkg/lifecycle"
 	"go.uber.org/yarpc/yarpcerrors"
 	"go.uber.org/zap"
@@ -18,17 +14,11 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon/tag"
 )
 
 const (
 	NamespaceHeader = "x-shard-distributor-namespace"
 )
-
-type trackedPeer struct {
-	peer     peer.Peer
-	lastUsed time.Time
-}
 
 // SpectatorPeerChooserInterface extends peer.Chooser with SetSpectators method
 type SpectatorPeerChooserInterface interface {
@@ -49,16 +39,9 @@ type SpectatorPeerChooserInterface interface {
 //  6. Return peer to YARPC for connection
 type SpectatorPeerChooser struct {
 	spectators *Spectators
-	transport  peer.Transport
 	logger     *zap.Logger
-
-	peersMutex sync.RWMutex
-	peers      map[string]*trackedPeer // grpc_address -> peer
-	timeSource clock.TimeSource
-	peerTTL    time.Duration
-
-	once   *lifecycle.Once
-	stopWG sync.WaitGroup
+	peers      *clientcommon.PeerCache
+	once       *lifecycle.Once
 }
 
 type SpectatorPeerChooserParams struct {
@@ -74,12 +57,9 @@ func NewSpectatorPeerChooser(
 	params SpectatorPeerChooserParams,
 ) SpectatorPeerChooserInterface {
 	return &SpectatorPeerChooser{
-		transport:  params.Transport,
-		logger:     params.Logger,
-		peers:      make(map[string]*trackedPeer),
-		peerTTL:    params.Config.GetPeerTTL(),
-		timeSource: params.TimeSource,
-		once:       lifecycle.NewOnce(),
+		logger: params.Logger,
+		peers:  clientcommon.NewPeerCache(params.Transport, params.TimeSource, params.Config.GetPeerTTL(), params.Logger),
+		once:   lifecycle.NewOnce(),
 	}
 }
 
@@ -145,7 +125,7 @@ func (c *SpectatorPeerChooser) Choose(ctx context.Context, req *transport.Reques
 	}
 
 	// Get peer for this address
-	p, err := c.getOrCreatePeer(grpcAddress)
+	p, err := c.peers.Get(grpcAddress)
 	if err != nil {
 		return nil, nil, yarpcerrors.InternalErrorf("get or create peer for address %s: %v", grpcAddress, err)
 	}
@@ -159,84 +139,12 @@ func (c *SpectatorPeerChooser) SetSpectators(spectators *Spectators) {
 
 func (c *SpectatorPeerChooser) start() error {
 	c.logger.Info("Starting shard distributor peer chooser")
-	c.startEvictionLoop()
+	c.peers.Start()
 	return nil
 }
 
 func (c *SpectatorPeerChooser) stop() error {
 	c.logger.Info("Stopping shard distributor peer chooser")
-
-	c.stopWG.Wait()
-
-	c.peersMutex.Lock()
-	defer c.peersMutex.Unlock()
-
-	for addr, tp := range c.peers {
-		if err := c.transport.ReleasePeer(tp.peer, &noOpSubscriber{}); err != nil {
-			c.logger.Error("Failed to release peer", zap.Error(err), zap.String(tag.Address, addr))
-		}
-	}
-	c.peers = make(map[string]*trackedPeer)
-
+	c.peers.Stop()
 	return nil
 }
-
-func (c *SpectatorPeerChooser) getOrCreatePeer(grpcAddress string) (peer.Peer, error) {
-	c.peersMutex.Lock()
-	defer c.peersMutex.Unlock()
-
-	if tp, ok := c.peers[grpcAddress]; ok {
-		tp.lastUsed = c.timeSource.Now()
-		return tp.peer, nil
-	}
-
-	p, err := c.transport.RetainPeer(hostport.Identify(grpcAddress), &noOpSubscriber{})
-	if err != nil {
-		return nil, fmt.Errorf("retain peer: %w", err)
-	}
-
-	tp := &trackedPeer{peer: p, lastUsed: c.timeSource.Now()}
-	c.peers[grpcAddress] = tp
-	return p, nil
-}
-
-func (c *SpectatorPeerChooser) evictStalePeers() {
-	now := c.timeSource.Now()
-
-	c.peersMutex.Lock()
-	defer c.peersMutex.Unlock()
-
-	for addr, tp := range c.peers {
-		if now.Sub(tp.lastUsed) > c.peerTTL {
-			if err := c.transport.ReleasePeer(tp.peer, &noOpSubscriber{}); err != nil {
-				c.logger.Error("Failed to release stale peer", zap.Error(err), zap.String(tag.Address, addr))
-			}
-			delete(c.peers, addr)
-		}
-	}
-}
-
-func (c *SpectatorPeerChooser) startEvictionLoop() {
-	c.stopWG.Add(1)
-	go func() {
-		defer c.stopWG.Done()
-		// Tick at half the TTL so a peer is evicted within at most 1.5x the TTL
-		// after its last use (worst case: eviction check just missed, then TTL passes,
-		// then next tick fires at TTL/2 later).
-		ticker := c.timeSource.NewTicker(c.peerTTL / 2)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.Chan():
-				c.evictStalePeers()
-			case <-c.once.Stopping():
-				return
-			}
-		}
-	}()
-}
-
-// noOpSubscriber is a no-op implementation of peer.Subscriber
-type noOpSubscriber struct{}
-
-func (*noOpSubscriber) NotifyStatusChanged(peer.Identifier) {}

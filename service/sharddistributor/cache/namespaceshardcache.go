@@ -321,23 +321,41 @@ func (c *shardCache) replaceNamespaceState(
 		return false
 	}
 
+	cover := c.nextRangeCoverLocked(ranges)
+	addRangeOwners(executorState, cover, shardOwners)
+
 	c.lastRevision = storeRevision
 	c.assignmentRev = assignmentRevision
 	c.shardToExecutor = shardToExecutor
-	c.drainedShards = drainedShards
-	c.updateRangeCoverLocked(ranges)
-	c.addRangeOwnersLocked(executorState, shardOwners)
 	c.executorToShards = executorState
+	c.drainedShards = drainedShards
+	c.rangeCover = cover
 	return true
 }
 
-// addRangeOwnersLocked adds each owner in the cover updateRangeCoverLocked kept, keeping its discrete shards.
-// An owner with no metadata record is skipped, since a client could not route to it.
-func (c *shardCache) addRangeOwnersLocked(executorState map[*store.ShardOwner][]string, owners map[string]*store.ShardOwner) {
-	if c.rangeCover == nil {
+// nextRangeCoverLocked returns nil when no ranges are stored, and the current cover when they do
+// not form a valid one. The caller must hold the lock.
+func (c *shardCache) nextRangeCoverLocked(ranges []*store.RangeAssignment) *store.RangeCover {
+	// The read is at one revision, so an empty one means no ranges are stored.
+	if len(ranges) == 0 {
+		return nil
+	}
+
+	cover, err := store.NewRangeCover(ranges)
+	if err != nil {
+		c.logger.Error("invalid range cover, keeping the previous one", tag.Error(err))
+		return c.rangeCover
+	}
+	return cover
+}
+
+// addRangeOwners adds each cover owner that has a metadata record, keeping the discrete shards it
+// already has. An owner with no record is skipped, since a client could not route to it.
+func addRangeOwners(executorState map[*store.ShardOwner][]string, cover *store.RangeCover, owners map[string]*store.ShardOwner) {
+	if cover == nil {
 		return
 	}
-	for _, r := range c.rangeCover.Ranges() {
+	for _, r := range cover.Ranges() {
 		owner, ok := owners[r.ExecutorID]
 		if !ok {
 			continue
@@ -346,23 +364,6 @@ func (c *shardCache) addRangeOwnersLocked(executorState map[*store.ShardOwner][]
 			executorState[owner] = nil
 		}
 	}
-}
-
-// updateRangeCoverLocked clears the cover when no ranges are stored and keeps the previous one
-// when they do not form a valid one. The caller must hold the lock.
-func (c *shardCache) updateRangeCoverLocked(ranges []*store.RangeAssignment) {
-	// The read is at one revision, so an empty one means no ranges are stored.
-	if len(ranges) == 0 {
-		c.rangeCover = nil
-		return
-	}
-
-	cover, err := store.NewRangeCover(ranges)
-	if err != nil {
-		c.logger.Error("invalid range cover, keeping the previous one", tag.Error(err))
-		return
-	}
-	c.rangeCover = cover
 }
 
 // getOrCreateShardOwner retrieves an existing ShardOwner from the map or creates a new one if it doesn't exist

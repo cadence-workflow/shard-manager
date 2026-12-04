@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/uber-go/tally"
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
@@ -265,6 +266,33 @@ func TestHeartBeatLoop_ShardAssignmentChange(t *testing.T) {
 	// we lookup directly since we don't want to trigger a heartbeat
 	_, ok := executor.managedProcessors.Load("test-shard-id1")
 	assert.False(t, ok)
+}
+
+func TestHeartbeat_NoShardsAssigned_StopsRunningShards(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	runningShardID := "test-shard-id1"
+	shardStopped := make(chan struct{})
+	shardProcessor := NewMockShardProcessor(ctrl)
+	shardProcessor.EXPECT().GetShardReport().Return(ShardReport{Status: types.ShardStatusREADY})
+	shardProcessor.EXPECT().Stop().Do(func() { close(shardStopped) })
+
+	// Over gRPC, a response for an executor with no shards carries no assignments.
+	heartbeatResponse := &types.ExecutorHeartbeatResponse{}
+	shardDistributorClient := sharddistributorexecutor.NewMockClient(ctrl)
+	shardDistributorClient.EXPECT().
+		Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(heartbeatResponse, nil)
+
+	executor := newTestExecutor(shardDistributorClient, nil, nil)
+	executor.managedProcessors.Store(runningShardID, newManagedProcessor(shardProcessor, processorStateStarted))
+
+	err := executor.heartbeatAndUpdateAssignment(context.Background(), "")
+	require.NoError(t, err)
+
+	runningShards := executor.GetShardStatusReports()
+	require.Empty(t, runningShards)
+	<-shardStopped
 }
 
 func TestHeartbeatLoop_ContextCancelSendsDrainingHeartbeat(t *testing.T) {

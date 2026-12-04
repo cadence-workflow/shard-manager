@@ -228,9 +228,7 @@ func (e *executorImpl[SP]) heartbeatAndUpdateAssignment(ctx context.Context, sha
 	if err != nil {
 		return err
 	}
-	if assignments != nil {
-		e.updateShardAssignmentMetered(ctx, assignments)
-	}
+	e.updateShardAssignmentMetered(ctx, assignments)
 	return nil
 }
 

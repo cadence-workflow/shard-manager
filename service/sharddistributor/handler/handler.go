@@ -13,7 +13,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/types"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/hostname"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
@@ -257,16 +256,17 @@ func (h *handlerImpl) ListNamespaces(_ context.Context, _ *types.ListNamespacesR
 	return &types.ListNamespacesResponse{Namespaces: result}, nil
 }
 
-func toWatchNamespaceStateResponse(state store.AssignmentSnapshot) *types.WatchNamespaceStateResponse {
+func toWatchNamespaceStateResponse(state store.AssignmentSnapshot, shardNum int64) *types.WatchNamespaceStateResponse {
 	return &types.WatchNamespaceStateResponse{
 		Executors:          toTypesExecutorShardAssignments(state.ExecutorToShards),
 		DrainedShardKeys:   slices.Sorted(maps.Keys(state.DrainedShards)),
 		AssignmentRevision: state.AssignmentRevision,
+		ShardNum:           shardNum,
 	}
 }
 
-func (h *handlerImpl) sendWatchResponse(nsCache cache.ShardCache, server WatchNamespaceStateServer) error {
-	err := server.Send(toWatchNamespaceStateResponse(nsCache.GetShardAssignments()))
+func (h *handlerImpl) sendWatchResponse(ns manager.Namespace, server WatchNamespaceStateServer) error {
+	err := server.Send(toWatchNamespaceStateResponse(ns.Cache().GetShardAssignments(), ns.Config().ShardNum))
 	if err != nil {
 		return fmt.Errorf("send response: %w", err)
 	}
@@ -291,7 +291,7 @@ func (h *handlerImpl) WatchNamespaceState(request *types.WatchNamespaceStateRequ
 	defer unSubscribe()
 
 	// Send the initial state
-	if err = h.sendWatchResponse(ns.Cache(), server); err != nil {
+	if err = h.sendWatchResponse(ns, server); err != nil {
 		return err
 	}
 
@@ -306,7 +306,7 @@ func (h *handlerImpl) WatchNamespaceState(request *types.WatchNamespaceStateRequ
 			if !ok {
 				return fmt.Errorf("unexpected close of updates channel")
 			}
-			if err = h.sendWatchResponse(ns.Cache(), server); err != nil {
+			if err = h.sendWatchResponse(ns, server); err != nil {
 				return err
 			}
 		}
@@ -330,7 +330,7 @@ func (h *handlerImpl) GetNamespaceStateIfNewer(_ context.Context, request *types
 	if !newer {
 		return &types.GetNamespaceStateIfNewerResponse{AssignmentRevision: snapshot.AssignmentRevision}, nil
 	}
-	state := toWatchNamespaceStateResponse(snapshot)
+	state := toWatchNamespaceStateResponse(snapshot, ns.Config().ShardNum)
 	return &types.GetNamespaceStateIfNewerResponse{AssignmentRevision: state.AssignmentRevision, State: state}, nil
 }
 

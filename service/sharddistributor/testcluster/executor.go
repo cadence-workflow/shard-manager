@@ -44,7 +44,7 @@ func (c *Cluster) StartExecutor(t *testing.T, hostname string) *Executor {
 			Namespaces: []clientcommon.NamespaceConfig{{Namespace: c.Namespace, HeartBeatInterval: heartbeatInterval}},
 		},
 		TimeSource: clock.NewRealTimeSource(),
-		Hostname:   executorclient.ExecutorHostname(hostname),
+		Hostname:   executorclient.Hostname(hostname),
 		Enabled:    func() bool { return true },
 	}
 	client, err := executorclient.NewExecutorWithNamespace(params, c.Namespace)

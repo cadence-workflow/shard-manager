@@ -73,6 +73,9 @@ type Spectator interface {
 
 	// GetShardOwner returns the owner of a shard
 	GetShardOwner(ctx context.Context, shardKey string) (*ShardOwner, error)
+
+	// GetShardNum returns the number of shards in the namespace, once the first state has arrived
+	GetShardNum(ctx context.Context) (int64, error)
 }
 
 // newClient adds hedging, timeouts, retries and metrics to a raw shard distributor client.

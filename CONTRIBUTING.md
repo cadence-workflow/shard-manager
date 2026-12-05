@@ -35,3 +35,6 @@ Before opening a PR, run `make pr` to regenerate code, lint and format, and read
 [`.github/pull_request_guidance.md`](.github/pull_request_guidance.md) for what reviewers
 expect in the description. PR titles follow
 [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, ...).
+
+Every commit needs a sign-off, or the required DCO check in CI blocks the PR. Use `git commit -s`,
+which adds a `Signed-off-by` line.

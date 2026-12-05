@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/uber-go/tally"
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
@@ -85,7 +86,6 @@ func newTestExecutor(
 		shardProcessorFactory: factory,
 		namespace:             "test-namespace",
 		executorID:            "test-executor-id",
-		stopC:                 make(chan struct{}),
 		heartBeatInterval:     10 * time.Second,
 		managedProcessors:     syncgeneric.Map[string, *managedProcessor[*MockShardProcessor]]{},
 		timeSource:            timeSource,
@@ -268,28 +268,31 @@ func TestHeartBeatLoop_ShardAssignmentChange(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestHeartbeatLoop_StopSignalSendsDrainingHeartbeat(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
+func TestHeartbeat_NoShardsAssigned_StopsRunningShards(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	mockShardDistributorClient := sharddistributorexecutor.NewMockClient(ctrl)
-	expectDrainingHeartbeat(t, mockShardDistributorClient)
 
-	mockTimeSource := clock.NewMockedTimeSource()
+	runningShardID := "test-shard-id1"
+	shardStopped := make(chan struct{})
+	shardProcessor := NewMockShardProcessor(ctrl)
+	shardProcessor.EXPECT().GetShardReport().Return(ShardReport{Status: types.ShardStatusREADY})
+	shardProcessor.EXPECT().Stop().Do(func() { close(shardStopped) })
 
-	executor := newTestExecutor(mockShardDistributorClient, nil, mockTimeSource)
+	// Over gRPC, a response for an executor with no shards carries no assignments.
+	heartbeatResponse := &types.ExecutorHeartbeatResponse{}
+	shardDistributorClient := sharddistributorexecutor.NewMockClient(ctrl)
+	shardDistributorClient.EXPECT().
+		Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(heartbeatResponse, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	executor := newTestExecutor(shardDistributorClient, nil, nil)
+	executor.managedProcessors.Store(runningShardID, newManagedProcessor(shardProcessor, processorStateStarted))
 
-	done := make(chan struct{})
-	go func() {
-		executor.heartbeatloop(ctx)
-		close(done)
-	}()
+	err := executor.heartbeatAndUpdateAssignment(context.Background(), "")
+	require.NoError(t, err)
 
-	close(executor.stopC)
-	<-done
+	runningShards := executor.GetShardStatusReports()
+	require.Empty(t, runningShards)
+	<-shardStopped
 }
 
 func TestHeartbeatLoop_ContextCancelSendsDrainingHeartbeat(t *testing.T) {
@@ -837,37 +840,6 @@ func TestShardCleanupLoop_StopsOnContextCancel(t *testing.T) {
 	<-done
 }
 
-func TestShardCleanupLoop_StopsOnStopChannel(t *testing.T) {
-	defer goleak.VerifyNone(t)
-
-	ctrl := gomock.NewController(t)
-
-	mockTimeSource := clock.NewMockedTimeSource()
-	executor := newTestExecutor(nil, nil, mockTimeSource)
-	executor.ttlShard = 10 * time.Second
-
-	processor := NewMockShardProcessor(ctrl)
-	executor.managedProcessors.Store("shard-1", newManagedProcessor(processor, processorStateStarted))
-	executor.processorsToLastUse.Store("shard-1", executor.timeSource.Now())
-
-	ctx := context.Background()
-
-	done := make(chan struct{})
-	go func() {
-		executor.shardCleanUpLoop(ctx)
-		close(done)
-	}()
-
-	// Wait for timer
-	mockTimeSource.BlockUntil(1)
-
-	// Close stop channel
-	close(executor.stopC)
-
-	// Wait for loop to exit
-	<-done
-}
-
 func TestHeartbeatLoop_DrainSignal(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1073,33 +1045,6 @@ func TestHeartbeatLoop_DrainSignal(t *testing.T) {
 
 				// Cancel while waiting for undrain #2
 				cancel()
-				<-done
-			},
-		},
-		{
-			name: "drain then executor stops",
-			setup: func(
-				t *testing.T,
-				ctrl *gomock.Controller,
-				executor *executorImpl[*MockShardProcessor],
-				observer *closeDrainObserver,
-				mockTimeSource clock.MockedTimeSource,
-				mockClient *sharddistributorexecutor.MockClient,
-			) {
-				expectDrainingHeartbeat(t, mockClient)
-
-				done := make(chan struct{})
-				go func() {
-					executor.heartbeatloop(context.Background())
-					close(done)
-				}()
-
-				mockTimeSource.BlockUntil(1)
-
-				observer.SignalDrain()
-				time.Sleep(50 * time.Millisecond)
-
-				close(executor.stopC)
 				<-done
 			},
 		},

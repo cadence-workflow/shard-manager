@@ -80,6 +80,7 @@ var (
 		DrainedShardKeys:   []string{"shard-4", "shard-5"},
 		AssignmentRevision: 5,
 		RangeAssignments:   namespaceRangeAssignments,
+		ShardNum:           8,
 	}
 	ShardDistributorGetNamespaceStateIfNewerRequest = types.GetNamespaceStateIfNewerRequest{
 		Namespace:          "namespace",

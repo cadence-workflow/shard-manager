@@ -36,8 +36,7 @@ type Client interface {
 
 type ExecutorMetadata map[string]string
 
-// ExecutorHostname is the hostname an executor reports instead of the OS hostname.
-type ExecutorHostname string
+type Hostname string
 
 type ShardReport struct {
 	ShardLoad float64
@@ -101,8 +100,11 @@ type Params[SP ShardProcessor] struct {
 	Config                clientcommon.Config
 	TimeSource            clock.TimeSource
 	Metadata              ExecutorMetadata                 `optional:"true"`
-	Hostname              ExecutorHostname                 `optional:"true"`
 	DrainObserver         clientcommon.DrainSignalObserver `optional:"true"`
+
+	// Hostname is the name this executor reports as its host
+	// When empty it is set to os.Hostname
+	Hostname Hostname `optional:"true"`
 
 	// Enabled gates whether the executor heartbeats to the shard distributor.
 	// It is consulted on every heartbeat tick so callers can roll the executor
@@ -153,16 +155,12 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		return nil, fmt.Errorf("create shard distributor executor client: %w", err)
 	}
 
-	rawHostname := string(params.Hostname)
-	if rawHostname == "" {
-		rawHostname, err = os.Hostname()
-		if err != nil {
-			return nil, fmt.Errorf("get hostname: %w", err)
-		}
+	sanitizedHostname, err := resolveHostname(params.Hostname)
+	if err != nil {
+		return nil, err
 	}
 
 	uniqueID := uuid.New().String()
-	sanitizedHostname := hostname.Normalize(rawHostname)
 	executorID := buildExecutorID(sanitizedHostname, uniqueID)
 
 	metricsScope := params.MetricsScope.Tagged(map[string]string{
@@ -189,7 +187,6 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		namespace:             namespaceConfig.Namespace,
 		executorID:            executorID,
 		timeSource:            params.TimeSource,
-		stopC:                 make(chan struct{}),
 		metrics:               metricsScope,
 		metadata: syncExecutorMetadata{
 			data: params.Metadata,
@@ -209,6 +206,17 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 	)
 
 	return executor, nil
+}
+
+func resolveHostname(name Hostname) (string, error) {
+	if name != "" {
+		return hostname.Normalize(string(name)), nil
+	}
+	raw, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("get hostname: %w", err)
+	}
+	return hostname.Normalize(raw), nil
 }
 
 func buildExecutorID(normalizedHostname, uniqueID string) string {

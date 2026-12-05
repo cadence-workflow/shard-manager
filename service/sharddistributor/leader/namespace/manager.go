@@ -96,7 +96,7 @@ func (m *Manager) Start() error {
 
 // Stop gracefully stops all namespace handlers.
 // Cancels the manager context which cascades to all handler contexts,
-// then waits for all election goroutines to finish.
+// then waits for all election goroutines to finish and their electors to resign.
 func (m *Manager) Stop() error {
 	if m.cancel == nil {
 		return fmt.Errorf("manager was not running")
@@ -155,14 +155,29 @@ func (h *namespaceHandler) drainChannel() <-chan struct{} {
 	return nil
 }
 
-func (h *namespaceHandler) startElection(ctx context.Context) (<-chan bool, context.CancelFunc, error) {
+// electorRun is an elector running for one campaign.
+type electorRun struct {
+	leaderCh <-chan bool
+	cancel   context.CancelFunc
+}
+
+// stop cancels the elector and waits until it has resigned. While resigning,
+// the elector can still send to leaderCh, and it closes leaderCh once done, so
+// leaderCh is read until it is closed: a single read could miss the resign.
+func (r electorRun) stop() {
+	r.cancel()
+	for range r.leaderCh {
+	}
+}
+
+func (h *namespaceHandler) startElection(ctx context.Context) (electorRun, error) {
 	electorCtx, cancel := context.WithCancel(ctx)
 	elector, err := h.electionFactory.CreateElector(electorCtx, h.namespaceCfg)
 	if err != nil {
 		cancel()
-		return nil, nil, err
+		return electorRun{}, err
 	}
-	return elector.Run(electorCtx), cancel, nil
+	return electorRun{leaderCh: elector.Run(electorCtx), cancel: cancel}, nil
 }
 
 // campaigning creates an elector and participates in leader election.
@@ -181,12 +196,14 @@ func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
 	default:
 	}
 
-	leaderCh, cancel, err := h.startElection(ctx)
+	run, err := h.startElection(ctx)
 	if err != nil {
 		h.logger.Error("Failed to create elector", tag.Error(err))
 		return nil
 	}
-	defer cancel()
+	// Every transition out of campaigning waits for the resign, so the next
+	// state never runs next to an elector that is still resigning.
+	defer run.stop()
 
 	var isLeader, ok bool
 	metricsTicker := time.NewTicker(10 * time.Second)
@@ -199,7 +216,7 @@ func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
 		case <-drainCh:
 			h.logger.Info("Drain signal received, resigning from election")
 			return h.idle
-		case isLeader, ok = <-leaderCh:
+		case isLeader, ok = <-run.leaderCh:
 			if !ok {
 				// in most cases leader channel is closed among with ctx.Done()
 				if ctx.Err() != nil {

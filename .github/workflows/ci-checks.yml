@@ -36,6 +36,30 @@ jobs:
             .build/coverage/*.out
             .build/coverage/metadata.txt
 
+  codecov:
+    needs: golang-unit-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC upload auth, the action falls back to tokenless on fork PRs
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download coverage artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: go-unit-test-coverage
+          path: .build/coverage
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: .build/coverage/unit_cover.out
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: true
 
   golangci-lint-validate-code-is-clean:
     name: Golangci lint validate code is clean

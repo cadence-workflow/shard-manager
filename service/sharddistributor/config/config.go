@@ -43,7 +43,6 @@ type (
 	// ShardDistribution is a configuration for leader election running.
 	ShardDistribution struct {
 		LeaderStore Store         `yaml:"leaderStore"`
-		Election    Election      `yaml:"election"`
 		Namespaces  []Namespace   `yaml:"namespaces"`
 		Process     LeaderProcess `yaml:"process"`
 		Store       Store         `yaml:"store"`
@@ -59,10 +58,6 @@ type (
 		Type string `yaml:"type"` // Type is the namespace type. Currently, the only supported type is "fixed".
 		// ShardNum is the number of shards in the namespace.
 		ShardNum int64 `yaml:"shardNum"`
-	}
-
-	Election struct {
-		FailedElectionCooldown time.Duration `yaml:"failedElectionCooldown"` // wait between election attempts with unhandled errors
 	}
 
 	LeaderProcess struct {

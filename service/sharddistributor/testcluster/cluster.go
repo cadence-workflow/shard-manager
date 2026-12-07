@@ -38,8 +38,7 @@ const (
 	defaultShardNum = 8
 
 	// etcd's minimum lease TTL, which is the shortest leadership term the leader store accepts.
-	leadershipTerm         = 2 * time.Second
-	failedElectionCooldown = time.Second
+	leadershipTerm = 2 * time.Second
 
 	waitTimeout  = 30 * time.Second
 	pollInterval = 50 * time.Millisecond
@@ -74,7 +73,6 @@ func New(t *testing.T, options Options) *Cluster {
 	shardDistribution := storeCluster.SDConfig
 	shardDistribution.Namespaces = []config.Namespace{{Name: namespace, Type: config.NamespaceTypeFixed, ShardNum: shardNum}}
 	shardDistribution.Process.Period = leadershipTerm
-	shardDistribution.Election.FailedElectionCooldown = failedElectionCooldown
 
 	dispatcher := newDispatcher(t)
 	app := fxtest.New(t,

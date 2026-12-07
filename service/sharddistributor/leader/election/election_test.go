@@ -28,7 +28,7 @@ var (
 )
 
 var (
-	_testFailedElectionCooldown = 10 * time.Second
+	_testLeaderPeriod = 10 * time.Second
 )
 
 // campaignForever wins a term that only ends when the elector's context is cancelled.
@@ -65,8 +65,8 @@ func TestElector_Run(t *testing.T) {
 	factory := NewElectionFactory(FactoryParams{
 		HostName: _testHost,
 		Cfg: config.ShardDistribution{
-			Election: config.Election{
-				FailedElectionCooldown: _testFailedElectionCooldown,
+			Process: config.LeaderProcess{
+				Period: _testLeaderPeriod,
 			},
 		},
 		LeaderStore:    leaderStore,
@@ -224,8 +224,8 @@ func prepareRun(t *testing.T, onLeader, onResign ProcessFunc) (<-chan bool, runP
 	factory := NewElectionFactory(FactoryParams{
 		HostName: _testHost,
 		Cfg: config.ShardDistribution{
-			Election: config.Election{
-				FailedElectionCooldown: _testFailedElectionCooldown,
+			Process: config.LeaderProcess{
+				Period: _testLeaderPeriod,
 			},
 		},
 		LeaderStore:    leaderStore,
@@ -293,13 +293,11 @@ func TestOnLeader_Error(t *testing.T) {
 
 	// Create elector directly for test control
 	el := &elector{
-		namespace:   _testNamespace,
-		leaderStore: leaderStore,
-		store:       shardStore,
-		logger:      logger,
-		cfg: config.Election{
-			FailedElectionCooldown: _testFailedElectionCooldown,
-		},
+		namespace:      _testNamespace,
+		leaderStore:    leaderStore,
+		store:          shardStore,
+		logger:         logger,
+		leaderPeriod:   _testLeaderPeriod,
 		clock:          timeSource,
 		hostname:       _testHost,
 		processFactory: processFactory,

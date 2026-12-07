@@ -20,8 +20,6 @@ dynamicconfig:
     pollInterval: "10s"
 
 shardDistribution:
-  election:
-    failedElectionCooldown: 1s
   namespaces:
     - name: shard-distributor-canary
       type: fixed

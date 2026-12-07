@@ -41,7 +41,7 @@ type Factory interface {
 
 type electionFactory struct {
 	hostname       string
-	cfg            config.Election
+	leaderPeriod   time.Duration
 	leaderStore    store.Elector
 	store          store.Store
 	logger         log.Logger
@@ -56,7 +56,7 @@ type elector struct {
 	leaderStore    store.Elector
 	store          store.Store
 	logger         log.Logger
-	cfg            config.Election
+	leaderPeriod   time.Duration
 	leaderStarted  time.Time
 	clock          clock.TimeSource
 	processFactory process.Factory
@@ -77,7 +77,7 @@ type FactoryParams struct {
 // NewElectionFactory creates a new election factory
 func NewElectionFactory(p FactoryParams) Factory {
 	return &electionFactory{
-		cfg:            p.Cfg.Election,
+		leaderPeriod:   p.Cfg.Process.Period,
 		leaderStore:    p.LeaderStore,
 		store:          p.Store,
 		logger:         p.Logger,
@@ -94,7 +94,7 @@ func (f *electionFactory) CreateElector(ctx context.Context, namespaceCfg config
 		leaderStore:    f.leaderStore,
 		store:          f.store,
 		logger:         f.logger.WithTags(tag.ComponentLeaderElection, tag.ShardNamespace(namespaceCfg.Name)),
-		cfg:            f.cfg,
+		leaderPeriod:   f.leaderPeriod,
 		clock:          f.clock,
 		hostname:       f.hostname,
 		processFactory: f.processFactory,
@@ -126,7 +126,7 @@ func (e *elector) Run(ctx context.Context) <-chan bool {
 					return
 				}
 
-				// Self resign, immediately retry, otherwise, wait
+				// Self resign, immediately retry, otherwise, wait one leadership term
 				if !errors.Is(err, errSelfResign) {
 					e.logger.Error("Error in election, retrying", tag.Error(err))
 
@@ -134,7 +134,7 @@ func (e *elector) Run(ctx context.Context) <-chan bool {
 					case <-runCtx.Done():
 						e.logger.Info("Context canceled, stopping election loop, exit immediately", tag.Error(runCtx.Err()))
 						return // Context was canceled, exit immediately
-					case <-e.clock.After(e.cfg.FailedElectionCooldown):
+					case <-e.clock.After(e.leaderPeriod):
 						e.logger.Info("Cooldown period ended, retrying election")
 						// Continue after cooldown
 					}

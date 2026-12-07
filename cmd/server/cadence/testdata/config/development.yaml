@@ -7,8 +7,6 @@ shardDistribution:
     storageParams:
       endpoints:
         - ${ETCD_ENDPOINTS:"localhost:2379"}
-  election:
-    failedElectionCooldown: 30s
   namespaces:
     - name: cadence-matching-dev
       type: fixed

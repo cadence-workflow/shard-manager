@@ -1096,3 +1096,134 @@ func TestHeartbeatLoop_DrainSignal(t *testing.T) {
 		})
 	}
 }
+
+func heartbeatWithStatus(status types.ExecutorStatus) gomock.Matcher {
+	return gomock.WantFormatter(
+		gomock.StringerFunc(func() string { return "heartbeat with status " + status.String() }),
+		gomock.Cond(func(req *types.ExecutorHeartbeatRequest) bool { return req.Status == status }),
+	)
+}
+
+func requireReceive(t *testing.T, ch <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
+// Until the leader rebalances, the server still lists the shard as assigned to a
+// drained executor, also in the reply to a heartbeat already in flight.
+func TestGetShardProcess_LookupMissWhileNotServing(t *testing.T) {
+	drain := func(_ *executorImpl[*MockShardProcessor], observer *closeDrainObserver) { observer.SignalDrain() }
+	stop := func(executor *executorImpl[*MockShardProcessor], _ *closeDrainObserver) { executor.Stop() }
+
+	tests := []struct {
+		name                      string
+		stopServing               func(*executorImpl[*MockShardProcessor], *closeDrainObserver)
+		stopDuringLookupHeartbeat bool
+	}{
+		{name: "drained", stopServing: drain},
+		{name: "stopped", stopServing: stop},
+		{name: "drained while lookup heartbeat in flight", stopServing: drain, stopDuringLookupHeartbeat: true},
+		{name: "stopped while lookup heartbeat in flight", stopServing: stop, stopDuringLookupHeartbeat: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer goleak.VerifyNone(t)
+
+			ctrl := gomock.NewController(t)
+			mockClient := sharddistributorexecutor.NewMockClient(ctrl)
+			factory := NewMockShardProcessorFactory[*MockShardProcessor](ctrl)
+			observer := newCloseDrainObserver()
+
+			executor := newTestExecutor(mockClient, factory, clock.NewMockedTimeSource())
+			executor.drainObserver = observer
+
+			drainingSent := make(chan struct{})
+			mockClient.EXPECT().
+				Heartbeat(gomock.Any(), heartbeatWithStatus(types.ExecutorStatusDRAINING), gomock.Any()).
+				DoAndReturn(func(context.Context, *types.ExecutorHeartbeatRequest, ...yarpc.CallOption) (*types.ExecutorHeartbeatResponse, error) {
+					close(drainingSent)
+					return &types.ExecutorHeartbeatResponse{}, nil
+				})
+			stopServing := func() {
+				tt.stopServing(executor, observer)
+				requireReceive(t, drainingSent, "DRAINING heartbeat was not sent")
+			}
+
+			if tt.stopDuringLookupHeartbeat {
+				mockClient.EXPECT().
+					Heartbeat(gomock.Any(), heartbeatWithStatus(types.ExecutorStatusACTIVE), gomock.Any()).
+					DoAndReturn(func(context.Context, *types.ExecutorHeartbeatRequest, ...yarpc.CallOption) (*types.ExecutorHeartbeatResponse, error) {
+						stopServing()
+						return &types.ExecutorHeartbeatResponse{
+							ShardAssignments: map[string]*types.ShardAssignment{
+								"shard-1": {Status: types.AssignmentStatusREADY},
+							},
+						}, nil
+					})
+			}
+
+			executor.Start(context.Background())
+			defer executor.Stop()
+
+			if !tt.stopDuringLookupHeartbeat {
+				stopServing()
+			}
+
+			_, err := executor.GetShardProcess(context.Background(), "shard-1")
+			assert.ErrorIs(t, err, ErrShardProcessNotFound)
+
+			_, ok := executor.managedProcessors.Load("shard-1")
+			assert.False(t, ok, "shard processor must not be started")
+		})
+	}
+}
+
+func TestGetShardProcess_LookupMissAfterUndrain(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	ctrl := gomock.NewController(t)
+	mockClient := sharddistributorexecutor.NewMockClient(ctrl)
+	processor := NewMockShardProcessor(ctrl)
+	factory := NewMockShardProcessorFactory[*MockShardProcessor](ctrl)
+	observer := newCloseDrainObserver()
+
+	executor := newTestExecutor(mockClient, factory, clock.NewMockedTimeSource())
+	executor.drainObserver = observer
+
+	drainingSent := make(chan struct{}, 2)
+	mockClient.EXPECT().
+		Heartbeat(gomock.Any(), heartbeatWithStatus(types.ExecutorStatusDRAINING), gomock.Any()).
+		DoAndReturn(func(context.Context, *types.ExecutorHeartbeatRequest, ...yarpc.CallOption) (*types.ExecutorHeartbeatResponse, error) {
+			drainingSent <- struct{}{}
+			return &types.ExecutorHeartbeatResponse{}, nil
+		}).
+		Times(2)
+	mockClient.EXPECT().
+		Heartbeat(gomock.Any(), heartbeatWithStatus(types.ExecutorStatusACTIVE), gomock.Any()).
+		Return(&types.ExecutorHeartbeatResponse{
+			ShardAssignments: map[string]*types.ShardAssignment{
+				"shard-1": {Status: types.AssignmentStatusREADY},
+			},
+		}, nil)
+	factory.EXPECT().NewShardProcessor("shard-1").Return(processor, nil)
+	processor.EXPECT().Start(gomock.Any()).Return(nil)
+	processor.EXPECT().GetShardReport().Return(ShardReport{Status: types.ShardStatusREADY}).AnyTimes()
+	processor.EXPECT().Stop()
+
+	executor.Start(context.Background())
+	defer executor.Stop()
+
+	observer.SignalDrain()
+	requireReceive(t, drainingSent, "DRAINING heartbeat was not sent")
+	observer.SignalUndrain()
+
+	require.Eventually(t, func() bool {
+		sp, err := executor.GetShardProcess(context.Background(), "shard-1")
+		return err == nil && sp == processor
+	}, time.Second, time.Millisecond)
+}

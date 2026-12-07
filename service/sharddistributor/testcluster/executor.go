@@ -2,12 +2,12 @@ package testcluster
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uber-go/tally"
 
@@ -71,13 +71,9 @@ func (e *Executor) RunningShards() []string {
 func (e *Executor) WaitForShardCount(t *testing.T, shardCount int) {
 	t.Helper()
 
-	WaitFor(t, func() error {
-		runningShards := e.RunningShards()
-		if len(runningShards) != shardCount {
-			return fmt.Errorf("executor %s runs shards %v, want %d shards", e.ID(), runningShards, shardCount)
-		}
-		return nil
-	})
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.Len(collect, e.RunningShards(), shardCount, "shards running on executor %s", e.ID())
+	}, waitTimeout, pollInterval)
 }
 
 func (p *idleShardProcessor) Start(context.Context) error { return nil }

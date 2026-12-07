@@ -3,12 +3,12 @@ package testcluster
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
@@ -110,28 +110,11 @@ func New(t *testing.T, options Options) *Cluster {
 	}
 }
 
-// WaitFor polls check until it returns nil, and fails the test with its last error if that takes too long.
-func WaitFor(t *testing.T, check func() error) {
-	t.Helper()
-
-	deadline := time.Now().Add(waitTimeout)
-	for {
-		err := check()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("not satisfied within %s: %v", waitTimeout, err)
-		}
-		time.Sleep(pollInterval)
-	}
-}
-
 // WaitForAllShardsRunning waits until every shard runs on exactly one of the executors.
 func (c *Cluster) WaitForAllShardsRunning(t *testing.T, executors ...*Executor) {
 	t.Helper()
 
-	WaitFor(t, func() error {
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		var runningShards []string
 		for _, executor := range executors {
 			runningShards = append(runningShards, executor.RunningShards()...)
@@ -139,14 +122,9 @@ func (c *Cluster) WaitForAllShardsRunning(t *testing.T, executors ...*Executor) 
 		slices.Sort(runningShards)
 		distinctShards := slices.Compact(slices.Clone(runningShards))
 
-		if len(runningShards) != len(distinctShards) {
-			return fmt.Errorf("some shards run on more than one executor: %v", runningShards)
-		}
-		if int64(len(distinctShards)) != c.ShardNum {
-			return fmt.Errorf("%d of %d shards are running: %v", len(distinctShards), c.ShardNum, distinctShards)
-		}
-		return nil
-	})
+		assert.Len(collect, runningShards, len(distinctShards), "every shard should run on one executor: %v", runningShards)
+		assert.Len(collect, distinctShards, int(c.ShardNum), "every shard should be running")
+	}, waitTimeout, pollInterval)
 }
 
 // DrainHost drains a host the way an operator does, so its executors stop being assigned shards.

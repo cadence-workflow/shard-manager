@@ -1,0 +1,60 @@
+name: Plan Required Notice
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  issues: write
+
+jobs:
+  comment:
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'plan-required') ||
+      (github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'plan-required'))
+    runs-on: ubuntu-latest
+    # Job level so runs for unrelated labels never replace a pending notice run.
+    concurrency:
+      group: plan-required-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Post the plan requirement once
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = "<!-- plan-required-notice -->";
+            const params = {
+              ...context.repo,
+              issue_number: context.issue.number,
+            };
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { ...params, per_page: 100 }
+            );
+            if (comments.some((comment) =>
+              comment.user?.login === "github-actions[bot]" &&
+              comment.body?.includes(marker)
+            )) {
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              ...params,
+              body: [
+                marker,
+                "## Plan required",
+                "",
+                "Before starting implementation, post a short plan in this issue covering:",
+                "",
+                "- Planned set of PRs.",
+                "- Your proposed approach and the main components affected.",
+                "- How you will validate the change.",
+                "- Any compatibility concerns or decisions that need maintainer input.",
+                "",
+                "Wait for explicit approval from a maintainer before opening an implementation PR. Implementation PRs submitted without an approved plan may be closed.",
+                "",
+                "If this issue already contains a maintainer-approved plan, you can follow that plan without seeking separate approval. Discuss material changes to it before proceeding.",
+                "",
+                "Plan approval confirms agreement on the approach. The implementation still needs normal code review.",
+              ].join("\n"),
+            });

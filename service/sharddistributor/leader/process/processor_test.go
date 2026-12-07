@@ -113,6 +113,36 @@ func TestRunAndTerminate(t *testing.T) {
 	cancel()
 }
 
+func TestTerminate_DoesNotWaitForRebalanceCooldown(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election)
+
+	// The channel stays open, so only the end of the term can stop the loop.
+	updateChan := make(chan int64, 1)
+	updateChan <- 1
+	mocks.store.EXPECT().SubscribeToExecutorStatusChanges(gomock.Any(), mocks.cfg.Name).Return(updateChan, nil)
+	// Only the initial rebalance runs, the pending change ends with the term.
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{}, nil).Times(1)
+
+	require.NoError(t, processor.Run(context.Background()))
+	// The pending change is waiting for the cooldown.
+	mocks.timeSource.BlockUntil(1)
+
+	// The clock is never advanced, so the cooldown never expires.
+	done := make(chan struct{})
+	go func() {
+		assert.NoError(t, processor.Terminate(context.Background()))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Terminate waited for the rebalance cooldown")
+	}
+}
+
 func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)

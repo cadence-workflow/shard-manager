@@ -108,21 +108,18 @@ type executorImpl[SP ShardProcessor] struct {
 	enabled               func() bool
 	metadata              syncExecutorMetadata
 	drainObserver         clientcommon.DrainSignalObserver
-	draining              atomic.Bool
 }
 
 func (e *executorImpl[SP]) Start(ctx context.Context) {
 	e.logger.Info("starting shard distributor executor", zap.String(tag.Namespace, e.namespace))
 	// Use context.WithoutCancel to inherit values but not cancellation from fx lifecycle ctx
 	ctx, e.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	e.draining.Store(false)
 	e.processLoopWG.Go(func() { e.heartbeatloop(ctx) })
 	e.processLoopWG.Go(func() { e.shardCleanUpLoop(ctx) })
 }
 
 func (e *executorImpl[SP]) Stop() {
 	e.logger.Info("stopping shard distributor executor", zap.String(tag.Namespace, e.namespace))
-	e.draining.Store(true)
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -134,9 +131,9 @@ func (e *executorImpl[SP]) GetShardProcess(ctx context.Context, shardID string) 
 
 	shardProcess, ok := e.managedProcessors.Load(shardID)
 	if !ok {
-		if !e.enabled() || e.draining.Load() {
-			// Executor is not enabled (e.g. not yet onboarded) or is draining: treat
-			// as not owned so callers fall back to their local ownership logic.
+		if !e.enabled() {
+			// Executor is not enabled (e.g. not yet onboarded): treat as not
+			// owned so callers fall back to their local ownership logic.
 			var zero SP
 			return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
 		}
@@ -182,7 +179,6 @@ func (e *executorImpl[SP]) heartbeatloop(ctx context.Context) {
 			return
 		case <-drainCh:
 			e.logger.Info("drain signal received, stopping shard processors")
-			e.draining.Store(true)
 			e.stopShardProcessors()
 			e.sendDrainingHeartbeat()
 
@@ -191,7 +187,6 @@ func (e *executorImpl[SP]) heartbeatloop(ctx context.Context) {
 			}
 
 			e.logger.Info("undrain signal received, resuming heartbeat")
-			e.draining.Store(false)
 			drainCh = e.drainObserver.Drain()
 			heartBeatTimer.Reset(backoff.JitDuration(e.heartBeatInterval, heartbeatJitterCoeff))
 		case <-heartBeatTimer.Chan():
@@ -240,10 +235,6 @@ func (e *executorImpl[SP]) heartbeatAndUpdateAssignment(ctx context.Context, sha
 func (e *executorImpl[SP]) updateShardAssignmentMetered(ctx context.Context, shardAssignment map[string]*types.ShardAssignment) {
 	e.assignmentMutex.Lock()
 	defer e.assignmentMutex.Unlock()
-
-	if e.draining.Load() {
-		return
-	}
 
 	startTime := e.timeSource.Now()
 	defer e.metrics.
@@ -299,18 +290,13 @@ func (e *executorImpl[SP]) updateShardAssignment(ctx context.Context, shardAssig
 func (e *executorImpl[SP]) stopShardProcessors() {
 	// Synchronous: collect each per-shard done channel and block until all
 	// Stop() calls finish.
-	// Holding assignmentMutex while removing the processors
-	// orders this against updateShardAssignmentMetered, so an assignment is either
-	// applied before and stopped here, or sees draining and is dropped.
 	var doneChans []<-chan struct{}
-	e.assignmentMutex.Lock()
 	e.managedProcessors.Range(func(shardID string, _ *managedProcessor[SP]) bool {
 		if ch := e.stopManagerProcessor(shardID); ch != nil {
 			doneChans = append(doneChans, ch)
 		}
 		return true
 	})
-	e.assignmentMutex.Unlock()
 	for _, ch := range doneChans {
 		<-ch
 	}

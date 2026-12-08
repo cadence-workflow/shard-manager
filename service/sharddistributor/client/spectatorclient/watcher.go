@@ -198,11 +198,15 @@ func (w *streamWatcher) disabledState(ctx context.Context) stateFn {
 }
 
 func (w *streamWatcher) handleResponse(response *types.WatchNamespaceStateResponse) {
-	if !w.registry.applyStreamed(response) {
+	applied, err := w.registry.applyStreamed(response)
+	if !applied {
 		w.logger.Info("Discarding namespace state older than the applied state",
 			zap.String(tag.Namespace, w.namespace),
 			zap.Int64("assignmentRevision", response.AssignmentRevision))
 		return
+	}
+	if err != nil {
+		w.logger.Error("Applied namespace state without a valid range cover", zap.Error(err), zap.String(tag.Namespace, w.namespace))
 	}
 
 	w.logger.Debug("Received namespace state update",

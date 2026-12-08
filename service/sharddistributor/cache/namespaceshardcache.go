@@ -38,14 +38,14 @@ const (
 )
 
 type namespaceSnapshot struct {
-	shardToExecutor  map[string]*store.ShardOwner
-	executorToShards map[*store.ShardOwner][]string
-	drainedShards    map[string]struct{}
-	lastRevision     int64
-	assignmentRev    int64
+	shardToExecutor  map[string]*store.ShardOwner   // shardID -> shardOwner
+	executorToShards map[*store.ShardOwner][]string // executor -> shardIDs
+	drainedShards    map[string]struct{}            // set of shard IDs marked drained
+	lastRevision     int64                          // etcd store revision of the last applied snapshot
+	assignmentRev    int64                          // assignment revision of the last applied snapshot
 }
 
-func newnameSpaceSnapshot() namespaceSnapshot {
+func newNamespaceSnapshot() namespaceSnapshot {
 	return namespaceSnapshot{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
@@ -85,7 +85,7 @@ func NewShardCache(namespace string, executorStore store.Store, logger log.Logge
 
 func newShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) *shardCache {
 	return &shardCache{
-		snapshot:       newnameSpaceSnapshot(),
+		snapshot:       newNamespaceSnapshot(),
 		namespace:      namespace,
 		logger:         logger.WithTags(tag.ShardNamespace(namespace)),
 		executorStore:  executorStore,

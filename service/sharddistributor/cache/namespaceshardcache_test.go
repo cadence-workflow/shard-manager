@@ -293,7 +293,7 @@ func TestShardCache_replaceNamespaceState_skipsStaleRevision(t *testing.T) {
 
 // seedState applies a revision in which one executor owns one shard and that shard is
 // drained, which is the shape every caller here needs; replaceNamespaceState itself takes
-// namespaceSnapshot
+// a namespaceSnapshot.
 func seedState(c *shardCache, revision int64, executorID, shardID string) {
 	owner := &store.ShardOwner{ExecutorID: executorID, Metadata: map[string]string{}}
 	c.replaceNamespaceState(namespaceSnapshot{

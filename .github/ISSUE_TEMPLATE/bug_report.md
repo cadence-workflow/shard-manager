@@ -21,11 +21,10 @@ What you expected to happen.
 What actually happened.
 
 ### Logs / Screenshots
-Relevant logs, stack traces, workflow history, or screenshots.
+Relevant logs, stack traces, `smctl` output, or screenshots.
 
 ### Environment
-- **Cadence server version**: Server version or build SHA
-- **Cadence SDK language and version** (if applicable): Language and SDK version
-- **Cadence web version** (if applicable): Web UI version
-- **DB & version**: Database type and version
-- **Scale**: Cluster size, workload volume, or other scale details
+- **Shard Manager version**: Server version or build SHA
+- **Executor client version** (if applicable): Version of the Go executor client library
+- **etcd version**: Version of the etcd cluster used as the store
+- **Scale**: Number of namespaces, executors and shards, or other scale details

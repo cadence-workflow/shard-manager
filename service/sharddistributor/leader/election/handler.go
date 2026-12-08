@@ -1,4 +1,4 @@
-package namespace
+package election
 
 import (
 	"context"
@@ -14,11 +14,10 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 )
 
-// Module provides namespace manager component for an fx app.
-var Module = fx.Module(
+// ManagerModule provides namespace manager component for an fx app.
+var ManagerModule = fx.Module(
 	"namespace-manager",
 	fx.Invoke(NewManager),
 )
@@ -29,9 +28,9 @@ var Module = fx.Module(
 // or nil to stop the machine.
 type stateFn func(ctx context.Context) stateFn
 
-// ElectionHandler takes part in the leader election of one namespace. It
-// campaigns until it is stopped, and steps back while the host is drained.
-type ElectionHandler interface {
+// Handler takes part in the leader election of one namespace. It campaigns
+// until it is stopped, and steps back while the host is drained.
+type Handler interface {
 	// Start begins campaigning in the background.
 	Start()
 	// Stop ends the campaign and waits until the elector has resigned.
@@ -42,22 +41,22 @@ type Manager struct {
 	cfg             config.ShardDistribution
 	logger          log.Logger
 	metricsClient   metrics.Client
-	electionFactory election.Factory
+	electionFactory Factory
 	drainObserver   clientcommon.DrainSignalObserver
-	namespaces      map[string]ElectionHandler
+	namespaces      map[string]Handler
 }
 
-type namespaceHandler struct {
+type handler struct {
 	logger          log.Logger
 	leaderScope     metrics.Scope
-	electionFactory election.Factory
+	electionFactory Factory
 	namespaceCfg    config.Namespace
 	drainObserver   clientcommon.DrainSignalObserver
 	cancel          context.CancelFunc
 	cleanupWg       sync.WaitGroup
 }
 
-var _ ElectionHandler = (*namespaceHandler)(nil)
+var _ Handler = (*handler)(nil)
 
 type ManagerParams struct {
 	fx.In
@@ -65,7 +64,7 @@ type ManagerParams struct {
 	Cfg             config.ShardDistribution
 	Logger          log.Logger
 	MetricsClient   metrics.Client
-	ElectionFactory election.Factory
+	ElectionFactory Factory
 	// DispatcherOrdering enforces lifecycle ordering so manager.Stop runs before
 	// dispatcher.Stop. Typed as ClientConfig so yarpcfx-style apps, which expose
 	// their dispatcher only as one, can satisfy it.
@@ -82,7 +81,7 @@ func NewManager(p ManagerParams) *Manager {
 		metricsClient:   p.MetricsClient,
 		electionFactory: p.ElectionFactory,
 		drainObserver:   p.DrainObserver,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	p.Lifecycle.Append(fx.StartStopHook(manager.Start, manager.Stop))
@@ -104,9 +103,9 @@ func (m *Manager) Start() error {
 
 // Stop stops all namespace handlers and waits until their electors have resigned.
 func (m *Manager) Stop() {
-	for ns, handler := range m.namespaces {
+	for ns, h := range m.namespaces {
 		m.logger.Info("Waiting for namespace handler to stop", tag.ShardNamespace(ns))
-		handler.Stop()
+		h.Stop()
 	}
 }
 
@@ -116,23 +115,23 @@ func (m *Manager) handleNamespace(namespaceCfg config.Namespace) error {
 		return fmt.Errorf("namespace %s already running", namespaceCfg.Name)
 	}
 
-	handler := NewElectionHandler(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
-	m.namespaces[namespaceCfg.Name] = handler
-	handler.Start()
+	h := NewHandler(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
+	m.namespaces[namespaceCfg.Name] = h
+	h.Start()
 
 	return nil
 }
 
-// NewElectionHandler creates the election handler of the namespace. drainObserver
+// NewHandler creates the election handler of the namespace. drainObserver
 // may be nil, in which case the handler never steps back from the election.
-func NewElectionHandler(
+func NewHandler(
 	namespaceCfg config.Namespace,
 	logger log.Logger,
 	metricsClient metrics.Client,
-	electionFactory election.Factory,
+	electionFactory Factory,
 	drainObserver clientcommon.DrainSignalObserver,
-) ElectionHandler {
-	return &namespaceHandler{
+) Handler {
+	return &handler{
 		logger: logger.WithTags(tag.ShardNamespace(namespaceCfg.Name)),
 		leaderScope: metricsClient.Scope(
 			metrics.ShardDistributorLeaderScope,
@@ -144,13 +143,13 @@ func NewElectionHandler(
 	}
 }
 
-func (h *namespaceHandler) Start() {
+func (h *handler) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	h.cleanupWg.Go(func() { h.runElection(ctx) })
 }
 
-func (h *namespaceHandler) Stop() {
+func (h *handler) Stop() {
 	h.cancel()
 	h.cleanupWg.Wait()
 }
@@ -158,13 +157,13 @@ func (h *namespaceHandler) Stop() {
 // runElection drives the election state machine for a namespace.
 // It starts in the campaigning state and follows state transitions
 // until a state returns nil (stop).
-func (h *namespaceHandler) runElection(ctx context.Context) {
+func (h *handler) runElection(ctx context.Context) {
 	for state := h.campaigning; state != nil; {
 		state = state(ctx)
 	}
 }
 
-func (h *namespaceHandler) drainChannel() <-chan struct{} {
+func (h *handler) drainChannel() <-chan struct{} {
 	if h.drainObserver != nil {
 		return h.drainObserver.Drain()
 	}
@@ -186,7 +185,7 @@ func (r electorRun) stop() {
 	}
 }
 
-func (h *namespaceHandler) startElection(ctx context.Context) (electorRun, error) {
+func (h *handler) startElection(ctx context.Context) (electorRun, error) {
 	electorCtx, cancel := context.WithCancel(ctx)
 	elector, err := h.electionFactory.CreateElector(electorCtx, h.namespaceCfg)
 	if err != nil {
@@ -198,7 +197,7 @@ func (h *namespaceHandler) startElection(ctx context.Context) (electorRun, error
 
 // campaigning creates an elector and participates in leader election.
 // Transitions: h.idle on drain, h.campaigning on recoverable error, nil on stop.
-func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
+func (h *handler) campaigning(ctx context.Context) stateFn {
 	h.logger.Info("Entering campaigning state")
 
 	defer h.leaderScope.UpdateGauge(metrics.ShardDistributorIsLeader, 0)
@@ -260,7 +259,7 @@ func (h *namespaceHandler) campaigning(ctx context.Context) stateFn {
 
 // idle waits for an undrain signal to resume campaigning.
 // Transitions: h.campaigning on undrain, nil on stop.
-func (h *namespaceHandler) idle(ctx context.Context) stateFn {
+func (h *handler) idle(ctx context.Context) stateFn {
 	h.logger.Info("Entering idle state (drained)")
 
 	var undrainCh <-chan struct{}

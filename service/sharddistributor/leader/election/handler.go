@@ -1,25 +1,17 @@
 package election
 
+//go:generate mockgen -package $GOPACKAGE -source $GOFILE -destination=handler_mock.go Handler
+
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
-
-	"go.uber.org/fx"
-	"go.uber.org/yarpc"
 
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-)
-
-// ManagerModule provides namespace manager component for an fx app.
-var ManagerModule = fx.Module(
-	"namespace-manager",
-	fx.Invoke(NewManager),
 )
 
 // stateFn is a recursive function type representing a state in the election
@@ -37,15 +29,6 @@ type Handler interface {
 	Stop()
 }
 
-type Manager struct {
-	cfg             config.ShardDistribution
-	logger          log.Logger
-	metricsClient   metrics.Client
-	electionFactory Factory
-	drainObserver   clientcommon.DrainSignalObserver
-	namespaces      map[string]Handler
-}
-
 type handler struct {
 	logger          log.Logger
 	leaderScope     metrics.Scope
@@ -58,70 +41,6 @@ type handler struct {
 
 var _ Handler = (*handler)(nil)
 
-type ManagerParams struct {
-	fx.In
-
-	Cfg             config.ShardDistribution
-	Logger          log.Logger
-	MetricsClient   metrics.Client
-	ElectionFactory Factory
-	// DispatcherOrdering enforces lifecycle ordering so manager.Stop runs before
-	// dispatcher.Stop. Typed as ClientConfig so yarpcfx-style apps, which expose
-	// their dispatcher only as one, can satisfy it.
-	DispatcherOrdering yarpc.ClientConfig
-	Lifecycle          fx.Lifecycle
-	DrainObserver      clientcommon.DrainSignalObserver `optional:"true"`
-}
-
-// NewManager creates a new namespace manager
-func NewManager(p ManagerParams) *Manager {
-	manager := &Manager{
-		cfg:             p.Cfg,
-		logger:          p.Logger.WithTags(tag.ComponentNamespaceManager),
-		metricsClient:   p.MetricsClient,
-		electionFactory: p.ElectionFactory,
-		drainObserver:   p.DrainObserver,
-		namespaces:      make(map[string]Handler),
-	}
-
-	p.Lifecycle.Append(fx.StartStopHook(manager.Start, manager.Stop))
-
-	return manager
-}
-
-// Start initializes the namespace manager and starts handling all namespaces
-func (m *Manager) Start() error {
-	for _, ns := range m.cfg.Namespaces {
-		m.logger.Info("Starting namespace handler", tag.ShardNamespace(ns.Name))
-		if err := m.handleNamespace(ns); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// Stop stops all namespace handlers and waits until their electors have resigned.
-func (m *Manager) Stop() {
-	for ns, h := range m.namespaces {
-		m.logger.Info("Waiting for namespace handler to stop", tag.ShardNamespace(ns))
-		h.Stop()
-	}
-}
-
-// handleNamespace sets up a namespace handler and starts its election goroutine.
-func (m *Manager) handleNamespace(namespaceCfg config.Namespace) error {
-	if _, exists := m.namespaces[namespaceCfg.Name]; exists {
-		return fmt.Errorf("namespace %s already running", namespaceCfg.Name)
-	}
-
-	h := NewHandler(namespaceCfg, m.logger, m.metricsClient, m.electionFactory, m.drainObserver)
-	m.namespaces[namespaceCfg.Name] = h
-	h.Start()
-
-	return nil
-}
-
 // NewHandler creates the election handler of the namespace. drainObserver
 // may be nil, in which case the handler never steps back from the election.
 func NewHandler(
@@ -132,7 +51,7 @@ func NewHandler(
 	drainObserver clientcommon.DrainSignalObserver,
 ) Handler {
 	return &handler{
-		logger: logger.WithTags(tag.ShardNamespace(namespaceCfg.Name)),
+		logger: logger.WithTags(tag.ComponentNamespaceManager, tag.ShardNamespace(namespaceCfg.Name)),
 		leaderScope: metricsClient.Scope(
 			metrics.ShardDistributorLeaderScope,
 			metrics.NamespaceTag(namespaceCfg.Name),

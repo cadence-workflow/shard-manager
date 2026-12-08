@@ -26,7 +26,6 @@ import (
 // The caller is responsible for registering procedures on the dispatcher.
 var Module = fx.Module("sharddistributor",
 	namespaces.Module,
-	election.ManagerModule,
 	election.Module,
 	process.Module,
 	manager.Module,

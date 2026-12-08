@@ -135,7 +135,7 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -167,7 +167,7 @@ func TestRebalanceShards_FixedShardNumOverridesShardCount(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -205,7 +205,7 @@ func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -269,7 +269,7 @@ func TestRebalanceShards_ClearsAssignmentOfLiveNonAssignableExecutor(t *testing.
 				},
 			)
 
-			err := processor.rebalanceShards(context.Background())
+			err := processor.runAssignmentRound(context.Background())
 			require.NoError(t, err)
 		})
 	}
@@ -312,7 +312,7 @@ func TestRebalanceShards_ExecutorStale(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -326,7 +326,7 @@ func TestRebalanceShards_NoActiveExecutors(t *testing.T) {
 	}
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -382,7 +382,7 @@ func TestRebalanceShards_EmitsDrainedHostsGauge(t *testing.T) {
 				DrainedHosts: tt.drainedHosts,
 			}, nil)
 
-			err := processor.rebalanceShards(context.Background())
+			err := processor.runAssignmentRound(context.Background())
 			require.NoError(t, err)
 
 			gauges := testScope.Snapshot().Gauges()
@@ -416,7 +416,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.rebalanceShards(context.Background())
+		err := processor.runAssignmentRound(context.Background())
 		require.NoError(t, err)
 	})
 
@@ -443,7 +443,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.rebalanceShards(context.Background())
+		err := processor.runAssignmentRound(context.Background())
 		require.NoError(t, err)
 	})
 }
@@ -554,7 +554,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	expectedErr := errors.New("store is down")
 
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(nil, expectedErr)
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 
@@ -564,7 +564,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(expectedErr)
-	err = processor.rebalanceShards(context.Background())
+	err = processor.runAssignmentRound(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 }
@@ -606,7 +606,7 @@ func TestRebalanceShards_NoShardsToReassign(t *testing.T) {
 		},
 		Executors: heartbeats}, nil)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 
 	gauges := testScope.Snapshot().Gauges()
@@ -615,74 +615,16 @@ func TestRebalanceShards_NoShardsToReassign(t *testing.T) {
 	assert.Equal(t, float64(500), gauges["test.shard_distributor_oldest_executor_heartbeat_lag+"+metricTags].Value())
 }
 
-func TestFindDrainedAssignedShards(t *testing.T) {
-	activeExecutors := []string{"exec-1", "exec-2"}
-
-	tests := []struct {
-		name          string
-		state         *store.NamespaceState
-		activeExec    []string
-		drainedShards []string
-	}{
-		{
-			name: "nothing drained",
-			state: &store.NamespaceState{
-				AssignmentState: store.AssignmentState{
-					ShardAssignments: assignmentsFor("exec-1", "0", "1"),
-					DrainedShards:    nil,
-				},
-			},
-			activeExec:    activeExecutors,
-			drainedShards: nil,
-		},
-		{
-			name: "drained shards assigned to an active executor",
-			state: &store.NamespaceState{
-				AssignmentState: store.AssignmentState{
-					ShardAssignments: assignmentsFor("exec-1", "0", "1", "2", "3"),
-					DrainedShards:    map[string]struct{}{"0": {}, "1": {}, "2": {}, "3": {}},
-				},
-			},
-			activeExec:    activeExecutors,
-			drainedShards: []string{"0", "1", "2", "3"},
-		},
-		{
-			name: "drained shard assigned to an inactive executor",
-			state: &store.NamespaceState{
-				AssignmentState: store.AssignmentState{
-					ShardAssignments: assignmentsFor("exec-inactive", "0", "1"),
-					DrainedShards:    map[string]struct{}{"1": {}},
-				},
-			},
-			activeExec:    activeExecutors,
-			drainedShards: []string{},
-		},
-		{
-			name: "drained shard is not assigned to any executor",
-			state: &store.NamespaceState{
-				AssignmentState: store.AssignmentState{
-					ShardAssignments: assignmentsFor("exec-1", "0", "2"),
-					DrainedShards:    map[string]struct{}{"1": {}},
-				},
-			},
-			activeExec:    activeExecutors,
-			drainedShards: []string{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.ElementsMatch(t, tt.drainedShards, findDrainedAssignedShards(tt.state, tt.activeExec))
-		})
-	}
+func assignmentsFor(executorID string, shardIDs ...string) map[string]store.AssignedState {
+	return map[string]store.AssignedState{executorID: assignedStateWithShards(shardIDs...)}
 }
 
-func assignmentsFor(executorID string, shardIDs ...string) map[string]store.AssignedState {
+func assignedStateWithShards(shardIDs ...string) store.AssignedState {
 	assigned := make(map[string]*types.ShardAssignment, len(shardIDs))
 	for _, shardID := range shardIDs {
 		assigned[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
 	}
-	return map[string]store.AssignedState{executorID: {AssignedShards: assigned}}
+	return store.AssignedState{AssignedShards: assigned}
 }
 
 func TestRebalanceShards_DrainedShardsAreDroppedFromExecutors(t *testing.T) {
@@ -711,7 +653,7 @@ func TestRebalanceShards_DrainedShardsAreDroppedFromExecutors(t *testing.T) {
 		})
 
 	// Triggering rebalance to reassign the shards
-	require.NoError(t, processor.rebalanceShards(context.Background()))
+	require.NoError(t, processor.runAssignmentRound(context.Background()))
 
 	require.Contains(t, request.ShardAssignments, "exec-1", "exec-1 had the drained shard")
 	assigned := request.ShardAssignments["exec-1"].AssignedShards
@@ -737,7 +679,7 @@ func TestRebalanceShards_AlreadyUnassignedDrainedShardsSkipAssign(t *testing.T) 
 		}}, nil)
 
 	// shards should not move, drained shards should not be assigned back
-	require.NoError(t, processor.rebalanceShards(context.Background()))
+	require.NoError(t, processor.runAssignmentRound(context.Background()))
 	assert.NotEmpty(t, mocks.observedLogs.FilterMessage("No changes to distribution detected. Skipping rebalance.").All())
 
 }
@@ -771,7 +713,7 @@ func TestRebalanceShards_WithUnassignedShards(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -818,7 +760,7 @@ func TestRebalanceShards_AppliesNaiveLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 }
 
@@ -901,160 +843,11 @@ func TestRebalanceShards_AppliesGreedyLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.rebalanceShards(context.Background())
+	err := processor.runAssignmentRound(context.Background())
 	require.NoError(t, err)
 	entries := logs.FilterMessage("failed to record shard statistics after assignment").All()
 	require.Len(t, entries, 1)
 	assert.Equal(t, zapcore.WarnLevel, entries[0].Level)
-}
-
-func TestMakeShards(t *testing.T) {
-	shards := makeShards(5)
-
-	assert.Equal(t, []string{"0", "1", "2", "3", "4"}, shards)
-}
-
-func TestAssignShardsToEmptyExecutors(t *testing.T) {
-	cases := []struct {
-		name                string
-		inputAssignments    map[string][]string
-		expectedAssignments map[string][]string
-	}{
-		{
-			name:                "no executors",
-			inputAssignments:    map[string][]string{},
-			expectedAssignments: map[string][]string{},
-		},
-		{
-			name: "no empty executors",
-			inputAssignments: map[string][]string{
-				"exec-1": {"shard-1", "shard-2", "shard-3", "shard-4", "shard-5", "shard-6"},
-				"exec-2": {"shard-7", "shard-8"},
-			},
-			expectedAssignments: map[string][]string{
-				"exec-1": {"shard-1", "shard-2", "shard-3", "shard-4", "shard-5", "shard-6"},
-				"exec-2": {"shard-7", "shard-8"},
-			},
-		},
-		{
-			name: "empty executor",
-			inputAssignments: map[string][]string{
-				"exec-1": {"shard-1", "shard-2", "shard-3", "shard-4", "shard-5", "shard-6"},
-				"exec-2": {"shard-7", "shard-8", "shard-9", "shard-10"},
-				"exec-3": {},
-			},
-			expectedAssignments: map[string][]string{
-				"exec-1": {"shard-2", "shard-3", "shard-4", "shard-5", "shard-6"},
-				"exec-2": {"shard-8", "shard-9", "shard-10"},
-				"exec-3": {"shard-1", "shard-7"},
-			},
-		},
-		{
-			name:                "all empty executors",
-			inputAssignments:    map[string][]string{"exec-1": {}, "exec-2": {}, "exec-3": {}},
-			expectedAssignments: map[string][]string{"exec-1": {}, "exec-2": {}, "exec-3": {}},
-		},
-		{
-			name: "multiple empty executors",
-			inputAssignments: map[string][]string{
-				"exec-1": {"shard-1", "shard-2", "shard-3", "shard-4", "shard-5", "shard-6", "shard-7", "shard-8", "shard-9", "shard-10"},
-				"exec-2": {"shard-11", "shard-12", "shard-13", "shard-14", "shard-15", "shard-16", "shard-17"},
-				"exec-3": {"shard-18", "shard-19", "shard-20", "shard-21", "shard-22", "shard-23", "shard-24"},
-				"exec-4": {},
-				"exec-5": {},
-			},
-			expectedAssignments: map[string][]string{
-				"exec-1": {"shard-4", "shard-5", "shard-6", "shard-7", "shard-8", "shard-9", "shard-10"},
-				"exec-2": {"shard-14", "shard-15", "shard-16", "shard-17"},
-				"exec-3": {"shard-20", "shard-21", "shard-22", "shard-23", "shard-24"},
-				"exec-4": {"shard-1", "shard-18", "shard-12", "shard-3"},
-				"exec-5": {"shard-11", "shard-2", "shard-19", "shard-13"},
-			},
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			assignShardsToEmptyExecutors(c.inputAssignments)
-
-			assert.Equal(t, c.expectedAssignments, c.inputAssignments)
-		})
-	}
-}
-
-func TestApplyMoves(t *testing.T) {
-	cases := []struct {
-		name           string
-		assignments    map[string][]string
-		moves          []assignment.Move
-		expected       map[string][]string
-		expectError    bool
-		expectedErrMsg string
-	}{
-		{
-			name: "single move",
-			assignments: map[string][]string{
-				"exec-a": {"shard-1", "shard-2"},
-				"exec-b": {"shard-3"},
-			},
-			moves: []assignment.Move{{ShardID: "shard-1", From: "exec-a", To: "exec-b"}},
-			expected: map[string][]string{
-				"exec-a": {"shard-2"},
-				"exec-b": {"shard-3", "shard-1"},
-			},
-		},
-		{
-			name: "multiple moves",
-			assignments: map[string][]string{
-				"exec-a": {"shard-1", "shard-2"},
-				"exec-b": {"shard-3", "shard-4"},
-			},
-			moves: []assignment.Move{
-				{ShardID: "shard-1", From: "exec-a", To: "exec-b"},
-				{ShardID: "shard-3", From: "exec-b", To: "exec-a"},
-			},
-			// moveShard swaps with the last element, so order may change.
-			expected: map[string][]string{
-				"exec-a": {"shard-2", "shard-3"},
-				"exec-b": {"shard-1", "shard-4"},
-			},
-		},
-		{
-			name: "empty moves is a no-op",
-			assignments: map[string][]string{
-				"exec-a": {"shard-1"},
-				"exec-b": {"shard-2"},
-			},
-			moves: []assignment.Move{},
-			expected: map[string][]string{
-				"exec-a": {"shard-1"},
-				"exec-b": {"shard-2"},
-			},
-		},
-		{
-			name: "shard not found in source returns error",
-			assignments: map[string][]string{
-				"exec-a": {"shard-1"},
-				"exec-b": {"shard-2"},
-			},
-			moves:          []assignment.Move{{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}},
-			expectError:    true,
-			expectedErrMsg: "shard shard-missing not found in source executor exec-a",
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			err := applyMoves(c.assignments, c.moves)
-			if c.expectError {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), c.expectedErrMsg)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, c.expected, c.assignments)
-		})
-	}
 }
 
 func TestBuildHandoverStats(t *testing.T) {
@@ -1173,9 +966,9 @@ func TestBuildHandoverStats(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			previousOwners := make(map[string]string)
+			storedDistribution := assignment.NewDistribution()
 			if tc.previousOwner != "" {
-				previousOwners[shardID] = tc.previousOwner
+				storedDistribution.Assign(shardID, tc.previousOwner)
 			}
 			drainedShards := make(map[string]struct{})
 			if tc.drained {
@@ -1190,7 +983,7 @@ func TestBuildHandoverStats(t *testing.T) {
 					Executors:    tc.executors,
 					DrainedHosts: tc.drainedHosts,
 				},
-				previousOwners,
+				storedDistribution,
 				newExecutorID,
 				[]string{shardID},
 			)
@@ -1212,9 +1005,7 @@ func TestBuildHandoverStats_MultipleShards(t *testing.T) {
 	now := time.Now().UTC()
 	executorID := "exec-1"
 	shardIDs := []string{"shard-1", "shard-2"}
-	previousOwners := map[string]string{
-		"shard-1": "old-active",
-	}
+	storedDistribution := assignment.FromShardsByExecutor(map[string][]string{"old-active": {"shard-1"}})
 	namespaceState := &store.NamespaceState{
 		Executors: map[string]store.HeartbeatState{
 			"old-active": {
@@ -1230,128 +1021,121 @@ func TestBuildHandoverStats_MultipleShards(t *testing.T) {
 		},
 	}
 
-	stats := processor.buildHandoverStats(namespaceState, previousOwners, executorID, shardIDs)
+	stats := processor.buildHandoverStats(namespaceState, storedDistribution, executorID, shardIDs)
 
 	assert.Equal(t, expected, stats)
 }
 
-func TestBuildNewAssignmentsState_OnlyChangedExecutors(t *testing.T) {
-	mocks := setupProcessorTest(t)
-	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-
-	now := mocks.timeSource.Now().UTC()
-	oldTime := now.Add(-time.Hour)
-
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: map[string]store.AssignedState{
-				"exec-1": {
-					AssignedShards: map[string]*types.ShardAssignment{
-						"shard-1": {Status: types.AssignmentStatusREADY},
-						"shard-2": {Status: types.AssignmentStatusREADY},
-					},
-					LastUpdated: oldTime,
-				},
-				"exec-2": {
-					AssignedShards: map[string]*types.ShardAssignment{
-						"shard-3": {Status: types.AssignmentStatusREADY},
-					},
-					LastUpdated: oldTime,
-				},
-				"exec-4": {
-					AssignedShards: map[string]*types.ShardAssignment{
-						"shard-6": {Status: types.AssignmentStatusREADY},
-					},
-					LastUpdated: oldTime,
-				},
-			},
-		},
-	}
-
-	currentAssignments := map[string][]string{
-		"exec-1": {"shard-1", "shard-2"}, // unchanged
-		"exec-2": {"shard-3", "shard-4"}, // changed (added shard-4)
-		"exec-3": {"shard-5"},            // new
-	}
-	executorsToUnassign := map[string]struct{}{"exec-4": {}}
-
-	newAssignments, changedAssignments := processor.buildNewAssignmentsState(
-		namespaceState,
-		currentAssignments,
-		executorsToUnassign,
-		namespaceState.ShardOwners(),
-		now,
-	)
-
-	assert.Len(t, newAssignments, 4)
-	assert.Equal(t, oldTime, newAssignments["exec-1"].LastUpdated)
-	assert.Equal(t, now, newAssignments["exec-2"].LastUpdated)
-	assert.Empty(t, newAssignments["exec-4"].AssignedShards, "cleared assignments")
-
-	changedExecutors := slices.Sorted(maps.Keys(changedAssignments))
-	require.Equal(t, []string{"exec-2", "exec-3", "exec-4"}, changedExecutors)
-	for _, executorID := range changedExecutors {
-		assert.Equal(t, newAssignments[executorID], changedAssignments[executorID])
-	}
-}
-
-func TestFindExecutorsToUnassign(t *testing.T) {
-	assignment := func(shards ...string) store.AssignedState {
-		assigned := make(map[string]*types.ShardAssignment, len(shards))
-		for _, shardID := range shards {
-			assigned[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		}
-		return store.AssignedState{AssignedShards: assigned}
-	}
+func TestFindDrainedAssignedShards(t *testing.T) {
+	assignableExecutors := map[string]struct{}{"exec-1": {}, "exec-2": {}}
 
 	tests := []struct {
-		name       string
-		assignment store.AssignedState
-		assignable bool
-		stale      bool
-		want       map[string]struct{}
+		name                 string
+		storedAssignedStates map[string]store.AssignedState
+		drainedShards        map[string]struct{}
+
+		expectedDrainedAssignedShards []string
 	}{
 		{
-			name:       "assignable executor keeps its shards",
-			assignment: assignment("0"),
-			assignable: true,
-			want:       map[string]struct{}{},
+			name:                 "nothing drained",
+			storedAssignedStates: map[string]store.AssignedState{"exec-1": assignedStateWithShards("0", "1")},
 		},
 		{
-			name:       "non-assignable executor is emptied",
-			assignment: assignment("0"),
-			want:       map[string]struct{}{"exec": {}},
+			name:                          "drained shards assigned to an assignable executor",
+			storedAssignedStates:          map[string]store.AssignedState{"exec-1": assignedStateWithShards("0", "1", "2", "3")},
+			drainedShards:                 map[string]struct{}{"0": {}, "1": {}, "2": {}, "3": {}},
+			expectedDrainedAssignedShards: []string{"0", "1", "2", "3"},
 		},
 		{
-			name:       "stale executor is deleted rather than emptied",
-			assignment: assignment("0"),
-			stale:      true,
-			want:       map[string]struct{}{},
+			name:                 "drained shard assigned to an executor that is not assignable",
+			storedAssignedStates: map[string]store.AssignedState{"exec-inactive": assignedStateWithShards("0", "1")},
+			drainedShards:        map[string]struct{}{"1": {}},
 		},
 		{
-			name:       "already emptied record is not rewritten",
-			assignment: assignment(),
-			want:       map[string]struct{}{},
+			name:                 "drained shard is not assigned to any executor",
+			storedAssignedStates: map[string]store.AssignedState{"exec-1": assignedStateWithShards("0", "2")},
+			drainedShards:        map[string]struct{}{"1": {}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assignableExecutors := map[string]struct{}{}
-			if tt.assignable {
-				assignableExecutors["exec"] = struct{}{}
-			}
-			staleExecutors := map[string]struct{}{}
-			if tt.stale {
-				staleExecutors["exec"] = struct{}{}
-			}
 			namespaceState := &store.NamespaceState{
 				AssignmentState: store.AssignmentState{
-					ShardAssignments: map[string]store.AssignedState{"exec": tt.assignment},
+					ShardAssignments: tt.storedAssignedStates,
+					DrainedShards:    tt.drainedShards,
 				},
 			}
 
-			assert.Equal(t, tt.want, findExecutorsToUnassign(namespaceState, assignableExecutors, staleExecutors))
+			drainedAssignedShards := findDrainedAssignedShards(namespaceState, assignableExecutors)
+
+			assert.ElementsMatch(t, tt.expectedDrainedAssignedShards, drainedAssignedShards)
+		})
+	}
+}
+
+func TestFindShardsToWrite(t *testing.T) {
+	invalidAssignedState := store.AssignedState{AssignedShards: map[string]*types.ShardAssignment{
+		"shard-1": {Status: types.AssignmentStatusINVALID},
+	}}
+
+	tests := []struct {
+		name                 string
+		storedAssignedStates map[string]store.AssignedState
+		plannedShards        map[string][]string
+
+		expectedShardsToWrite map[string][]string
+	}{
+		{
+			name:                  "assigned state with the planned shards is not written",
+			storedAssignedStates:  map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
+			plannedShards:         map[string][]string{"exec-1": {"shard-1"}},
+			expectedShardsToWrite: map[string][]string{},
+		},
+		{
+			name:                  "assigned state with different shards is written",
+			storedAssignedStates:  map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
+			plannedShards:         map[string][]string{"exec-1": {"shard-1", "shard-2"}},
+			expectedShardsToWrite: map[string][]string{"exec-1": {"shard-1", "shard-2"}},
+		},
+		{
+			name:                  "assigned state with a shard that is not ready is written",
+			storedAssignedStates:  map[string]store.AssignedState{"exec-1": invalidAssignedState},
+			plannedShards:         map[string][]string{"exec-1": {"shard-1"}},
+			expectedShardsToWrite: map[string][]string{"exec-1": {"shard-1"}},
+		},
+		{
+			name:                  "new executor gets an assigned state, also without shards",
+			storedAssignedStates:  map[string]store.AssignedState{},
+			plannedShards:         map[string][]string{"exec-new": {}},
+			expectedShardsToWrite: map[string][]string{"exec-new": {}},
+		},
+		{
+			name:                  "executor missing from the plan is emptied",
+			storedAssignedStates:  map[string]store.AssignedState{"exec-draining": assignedStateWithShards("shard-1")},
+			plannedShards:         map[string][]string{},
+			expectedShardsToWrite: map[string][]string{"exec-draining": {}},
+		},
+		{
+			name:                  "already emptied assigned state is not rewritten",
+			storedAssignedStates:  map[string]store.AssignedState{"exec-draining": assignedStateWithShards()},
+			plannedShards:         map[string][]string{},
+			expectedShardsToWrite: map[string][]string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plannedDistribution := assignment.FromShardsByExecutor(tc.plannedShards)
+
+			shardsToWriteByExecutor := findShardsToWrite(tc.storedAssignedStates, plannedDistribution)
+
+			require.Len(t, shardsToWriteByExecutor, len(tc.expectedShardsToWrite))
+			for executorID, expectedShards := range tc.expectedShardsToWrite {
+				shardsToWrite, written := shardsToWriteByExecutor[executorID]
+				assert.True(t, written, "%s should be rewritten", executorID)
+				assert.ElementsMatch(t, expectedShards, shardsToWrite)
+			}
 		})
 	}
 }

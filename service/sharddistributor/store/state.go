@@ -165,6 +165,8 @@ type ShardOwner struct {
 }
 
 type AssignmentSnapshot struct {
+	// ExecutorToShards holds each executor owning shards or a range.
+	// A range-only owner maps to nil.
 	ExecutorToShards map[*ShardOwner][]string
 	DrainedShards    map[string]struct{}
 	// RangeCover is the last valid range cover, nil while no ranges are stored or none was valid.

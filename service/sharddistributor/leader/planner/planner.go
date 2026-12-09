@@ -23,7 +23,7 @@ type Plan struct {
 
 type Planner struct {
 	namespace  string
-	shardNum   int64
+	shardIDs   []string
 	sdConfig   *config.Config
 	timeSource clock.TimeSource
 	logger     log.Logger
@@ -32,7 +32,7 @@ type Planner struct {
 func New(namespace string, shardNum int64, sdConfig *config.Config, timeSource clock.TimeSource, logger log.Logger) *Planner {
 	return &Planner{
 		namespace:  namespace,
-		shardNum:   shardNum,
+		shardIDs:   allShardIDs(shardNum),
 		sdConfig:   sdConfig,
 		timeSource: timeSource,
 		logger:     logger,
@@ -47,8 +47,8 @@ func (p *Planner) Plan(
 ) (Plan, error) {
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 
-	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.shardNum, assignableExecutors, namespaceState.DrainedShards)
-	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.shardNum, namespaceState.DrainedShards)
+	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.shardIDs, assignableExecutors, namespaceState.DrainedShards)
+	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.shardIDs, namespaceState.DrainedShards)
 	plannedDistribution = fillEmptyExecutors(plannedDistribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
@@ -81,7 +81,7 @@ func (p *Planner) Plan(
 // executor is part of the returned distribution, also without shards.
 func keepShardsOnAssignableExecutors(
 	storedDistribution *assignment.Distribution,
-	shardNum int64,
+	shardIDs []string,
 	assignableExecutors map[string]struct{},
 	drainedShards map[string]struct{},
 ) *assignment.Distribution {
@@ -90,7 +90,7 @@ func keepShardsOnAssignableExecutors(
 		keptDistribution.AddExecutor(executorID)
 	}
 
-	for _, shardID := range makeShards(shardNum) {
+	for _, shardID := range shardIDs {
 		if _, drained := drainedShards[shardID]; drained {
 			continue
 		}
@@ -103,9 +103,9 @@ func keepShardsOnAssignableExecutors(
 	return keptDistribution
 }
 
-func findShardsWithoutOwner(distribution *assignment.Distribution, shardNum int64, drainedShards map[string]struct{}) []string {
+func findShardsWithoutOwner(distribution *assignment.Distribution, shardIDs []string, drainedShards map[string]struct{}) []string {
 	var shardsWithoutOwner []string
-	for _, shardID := range makeShards(shardNum) {
+	for _, shardID := range shardIDs {
 		if _, drained := drainedShards[shardID]; drained {
 			continue
 		}
@@ -196,10 +196,10 @@ func applyMoves(distribution *assignment.Distribution, moves []assignment.Move) 
 	return movedDistribution, nil
 }
 
-func makeShards(num int64) []string {
-	shards := make([]string, num)
-	for i := range num {
-		shards[i] = strconv.FormatInt(i, 10)
+func allShardIDs(shardNum int64) []string {
+	shardIDs := make([]string, shardNum)
+	for i := range shardNum {
+		shardIDs[i] = strconv.FormatInt(i, 10)
 	}
-	return shards
+	return shardIDs
 }

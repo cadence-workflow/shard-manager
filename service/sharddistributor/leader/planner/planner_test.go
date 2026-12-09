@@ -72,7 +72,7 @@ func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 	tests := []struct {
 		name                string
 		storedShards        map[string][]string
-		shardNum            int64
+		shardIDs            []string
 		assignableExecutors map[string]struct{}
 		drainedShards       map[string]struct{}
 
@@ -81,7 +81,7 @@ func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 		{
 			name:                "assignable executors keep their shards, also the ones without shards",
 			storedShards:        map[string][]string{"exec-1": {"0"}},
-			shardNum:            3,
+			shardIDs:            []string{"0", "1", "2"},
 			assignableExecutors: map[string]struct{}{"exec-1": {}, "exec-2": {}},
 
 			expectedKeptShards: map[string][]string{"exec-1": {"0"}, "exec-2": {}},
@@ -89,7 +89,7 @@ func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 		{
 			name:                "shards of an executor that is not assignable are not kept",
 			storedShards:        map[string][]string{"exec-1": {"0"}, "exec-draining": {"1"}},
-			shardNum:            2,
+			shardIDs:            []string{"0", "1"},
 			assignableExecutors: map[string]struct{}{"exec-1": {}},
 
 			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
@@ -97,16 +97,16 @@ func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 		{
 			name:                "drained shards are not kept",
 			storedShards:        map[string][]string{"exec-1": {"0", "1"}},
-			shardNum:            2,
+			shardIDs:            []string{"0", "1"},
 			assignableExecutors: map[string]struct{}{"exec-1": {}},
 			drainedShards:       map[string]struct{}{"1": {}},
 
 			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
 		},
 		{
-			name:                "shards outside the shard range are not kept",
+			name:                "shards that are not in the shard IDs are not kept",
 			storedShards:        map[string][]string{"exec-1": {"0", "5"}},
-			shardNum:            2,
+			shardIDs:            []string{"0", "1"},
 			assignableExecutors: map[string]struct{}{"exec-1": {}},
 
 			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
@@ -117,7 +117,7 @@ func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			storedDistribution := assignment.DistributionFromShardsByExecutor(tc.storedShards)
 
-			keptDistribution := keepShardsOnAssignableExecutors(storedDistribution, tc.shardNum, tc.assignableExecutors, tc.drainedShards)
+			keptDistribution := keepShardsOnAssignableExecutors(storedDistribution, tc.shardIDs, tc.assignableExecutors, tc.drainedShards)
 
 			expectedKeptDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedKeptShards)
 			assert.Equal(t, expectedKeptDistribution, keptDistribution)
@@ -129,7 +129,7 @@ func TestFindShardsWithoutOwner(t *testing.T) {
 	tests := []struct {
 		name          string
 		shards        map[string][]string
-		shardNum      int64
+		shardIDs      []string
 		drainedShards map[string]struct{}
 
 		expectedShardsWithoutOwner []string
@@ -137,20 +137,20 @@ func TestFindShardsWithoutOwner(t *testing.T) {
 		{
 			name:                       "shards no executor holds have no owner",
 			shards:                     map[string][]string{"exec-1": {"0"}, "exec-2": {}},
-			shardNum:                   3,
+			shardIDs:                   []string{"0", "1", "2"},
 			expectedShardsWithoutOwner: []string{"1", "2"},
 		},
 		{
 			name:                       "drained shards are left out",
 			shards:                     map[string][]string{"exec-1": {"0"}},
-			shardNum:                   3,
+			shardIDs:                   []string{"0", "1", "2"},
 			drainedShards:              map[string]struct{}{"1": {}},
 			expectedShardsWithoutOwner: []string{"2"},
 		},
 		{
 			name:                       "every shard has an owner",
 			shards:                     map[string][]string{"exec-1": {"0", "1"}},
-			shardNum:                   2,
+			shardIDs:                   []string{"0", "1"},
 			expectedShardsWithoutOwner: nil,
 		},
 	}
@@ -159,7 +159,7 @@ func TestFindShardsWithoutOwner(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			distribution := assignment.DistributionFromShardsByExecutor(tc.shards)
 
-			shardsWithoutOwner := findShardsWithoutOwner(distribution, tc.shardNum, tc.drainedShards)
+			shardsWithoutOwner := findShardsWithoutOwner(distribution, tc.shardIDs, tc.drainedShards)
 
 			assert.Equal(t, tc.expectedShardsWithoutOwner, shardsWithoutOwner)
 		})
@@ -300,10 +300,10 @@ func TestApplyMoves(t *testing.T) {
 	})
 }
 
-func TestMakeShards(t *testing.T) {
-	shards := makeShards(5)
+func TestAllShardIDs(t *testing.T) {
+	shardIDs := allShardIDs(5)
 
-	assert.Equal(t, []string{"0", "1", "2", "3", "4"}, shards)
+	assert.Equal(t, []string{"0", "1", "2", "3", "4"}, shardIDs)
 }
 
 // naiveLoadBalancingConfig plans no moves when no executor reports a load.

@@ -179,7 +179,9 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		// If an update comes in before the cooldown has expired,
 		// we wait until the cooldown has passed since the last rebalance before processing it.
 		// This ensures that we don't rebalance too frequently in response to a flurry of updates
-		p.timeSource.Sleep(nextRebalanceAllowedAt.Sub(p.timeSource.Now()))
+		if err := p.timeSource.SleepWithContext(ctx, nextRebalanceAllowedAt.Sub(p.timeSource.Now())); err != nil {
+			return
+		}
 		nextRebalanceAllowedAt = p.timeSource.Now().Add(p.cfg.RebalanceCooldown)
 
 		// A change left pending when the term ends would only fail against the cancelled context.

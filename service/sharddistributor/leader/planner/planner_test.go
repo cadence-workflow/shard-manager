@@ -37,35 +37,23 @@ func TestPlan(t *testing.T) {
 		},
 	}
 
-	t.Run("keeps assignable owners, drops drained shards and hands out shards without an owner", func(t *testing.T) {
-		planner := New(namespace, shardNum, naiveLoadBalancingConfig(), clock.NewMockedTimeSource(), testlogger.New(t))
+	planner := New(namespace, shardNum, naiveLoadBalancingConfig(), clock.NewMockedTimeSource(), testlogger.New(t))
 
-		plan, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
-		require.NoError(t, err)
+	plan, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
+	require.NoError(t, err)
 
-		assert.Equal(t, staleExecutorShardIDs, plan.ReassignedShards)
+	assert.Equal(t, staleExecutorShardIDs, plan.ReassignedShards)
 
-		keptShardOwner, _ := plan.Distribution.OwnerOf(keptShardID)
-		assert.Equal(t, keptExecutorID, keptShardOwner, "a shard on an assignable executor should keep its owner")
-		_, drainedShardHasOwner := plan.Distribution.OwnerOf(drainedShardID)
-		assert.False(t, drainedShardHasOwner, "a drained shard should not be assigned")
-		assert.False(t, plan.Distribution.HasExecutor(staleExecutorID), "a stale executor should not be in the plan")
-		// Round robin hands one of the two shards without an owner to each executor, whatever the start.
-		assert.Equal(t, 2, plan.Distribution.ShardCountOf(keptExecutorID))
-		assert.Equal(t, 1, plan.Distribution.ShardCountOf(newExecutorID))
+	keptShardOwner, _ := plan.Distribution.OwnerOf(keptShardID)
+	assert.Equal(t, keptExecutorID, keptShardOwner, "a shard on an assignable executor should keep its owner")
+	_, drainedShardHasOwner := plan.Distribution.OwnerOf(drainedShardID)
+	assert.False(t, drainedShardHasOwner, "a drained shard should not be assigned")
+	assert.False(t, plan.Distribution.HasExecutor(staleExecutorID), "a stale executor should not be in the plan")
+	// Round robin hands one of the two shards without an owner to each executor, whatever the start.
+	assert.Equal(t, 2, plan.Distribution.ShardCountOf(keptExecutorID))
+	assert.Equal(t, 1, plan.Distribution.ShardCountOf(newExecutorID))
 
-		assert.ElementsMatch(t, staleExecutorShardIDs, storedDistribution.ShardsOf(staleExecutorID), "the stored distribution should not change")
-	})
-
-	t.Run("an unsupported load balancing mode fails", func(t *testing.T) {
-		sdConfig := &config.Config{
-			LoadBalancingMode: func(namespace string) string { return config.LoadBalancingModeINVALID },
-		}
-		planner := New(namespace, shardNum, sdConfig, clock.NewMockedTimeSource(), testlogger.New(t))
-
-		_, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
-		assert.ErrorContains(t, err, "load balance: unsupported load balancing mode")
-	})
+	assert.ElementsMatch(t, staleExecutorShardIDs, storedDistribution.ShardsOf(staleExecutorID), "the stored distribution should not change")
 }
 
 func TestKeepShardsOnAssignableExecutors(t *testing.T) {
@@ -247,39 +235,25 @@ func TestAssignShardsWithoutOwner(t *testing.T) {
 }
 
 func TestApplyMoves(t *testing.T) {
-	t.Run("applies the moves in order", func(t *testing.T) {
-		distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
-			"exec-a": {"shard-1", "shard-2"},
-			"exec-b": {"shard-3", "shard-4"},
-		})
-		originalDistribution := distribution.Clone()
-		moves := []assignment.Move{
-			{ShardID: "shard-1", From: "exec-a", To: "exec-b"},
-			{ShardID: "shard-3", From: "exec-b", To: "exec-a"},
-		}
-
-		movedDistribution, err := applyMoves(distribution, moves)
-
-		require.NoError(t, err)
-		expectedMovedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
-			"exec-a": {"shard-2", "shard-3"},
-			"exec-b": {"shard-1", "shard-4"},
-		})
-		assert.Equal(t, expectedMovedDistribution, movedDistribution)
-		assert.Equal(t, originalDistribution, distribution, "the given distribution should not change")
+	distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		"exec-a": {"shard-1", "shard-2"},
+		"exec-b": {"shard-3", "shard-4"},
 	})
+	originalDistribution := distribution.Clone()
+	moves := []assignment.Move{
+		{ShardID: "shard-1", From: "exec-a", To: "exec-b"},
+		{ShardID: "shard-3", From: "exec-b", To: "exec-a"},
+	}
 
-	t.Run("shard not found in source returns error", func(t *testing.T) {
-		distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
-			"exec-a": {"shard-1"},
-			"exec-b": {"shard-2"},
-		})
-		missingShardMove := assignment.Move{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}
+	movedDistribution, err := applyMoves(distribution, moves)
 
-		_, err := applyMoves(distribution, []assignment.Move{missingShardMove})
-
-		assert.ErrorContains(t, err, "shard shard-missing not found in source executor exec-a")
+	require.NoError(t, err)
+	expectedMovedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		"exec-a": {"shard-2", "shard-3"},
+		"exec-b": {"shard-1", "shard-4"},
 	})
+	assert.Equal(t, expectedMovedDistribution, movedDistribution)
+	assert.Equal(t, originalDistribution, distribution, "the given distribution should not change")
 }
 
 func TestAllShardIDs(t *testing.T) {

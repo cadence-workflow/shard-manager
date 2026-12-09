@@ -90,7 +90,7 @@ func TestPrepareAssignmentStatisticsDispatch(t *testing.T) {
 	}
 	// With no previous assignment or statistics, greedy treats shard-1 as newly
 	// assigned and records a zero value statistic for executor-1.
-	newDistribution := assignment.FromShardsByExecutor(map[string][]string{"executor-1": {"shard-1"}})
+	newDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"executor-1": {"shard-1"}})
 	now := time.Now().UTC()
 
 	for _, tt := range tests {

@@ -188,8 +188,9 @@ func selectDestinationExecutor(
 		if !isSevereImbalance(loads, meanLoad, severeImbalanceRatio) {
 			return "", false
 		}
-		var allAssignableExecutors []string
-		for _, executorID := range workingDistribution.Executors() {
+		executorIDs := workingDistribution.Executors()
+		allAssignableExecutors := make([]string, 0, len(executorIDs))
+		for _, executorID := range executorIDs {
 			if isAssignable(namespaceState, executorID) {
 				allAssignableExecutors = append(allAssignableExecutors, executorID)
 			}

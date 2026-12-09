@@ -79,7 +79,7 @@ func TestLoadBalance_Convergence(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -119,7 +119,7 @@ func TestLoadBalance_SkipsNonBeneficialHotShard(t *testing.T) {
 			"b-1":  {SmoothedLoad: 3, LastUpdateTime: now},
 		}}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -141,7 +141,7 @@ func TestFindBestShardForMove_MinimumLoad(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const shardID = "shard"
-			distribution := assignment.FromShardsByExecutor(map[string][]string{
+			distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 				"source":      {shardID},
 				"destination": {},
 			})
@@ -214,7 +214,7 @@ func TestLoadBalance_NoMoveNeeded(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -284,7 +284,7 @@ func TestLoadBalance_SevereImbalance_AllowsMoveWithoutDestinations(t *testing.T)
 	initialOther := len(currentAssignments[execB]) + len(currentAssignments[execC]) + len(currentAssignments[execD]) + len(currentAssignments[execE])
 	expectedBudget := computeMoveBudget(len(shardStats), cfg.MoveBudgetProportion(testNamespace))
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -337,7 +337,7 @@ func TestLoadBalance_NoDestinations_NotSevere(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -410,7 +410,7 @@ func TestLoadBalance_BudgetConstraint(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -480,7 +480,7 @@ func TestLoadBalance_MultiMovePerCycle(t *testing.T) {
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopLoadBasedMoves, int64(expectedMoveCount)).Times(1)
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, expectedMovedLoad).Times(1)
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metricsScope)
 	require.NoError(t, err)
 	require.Len(t, moves, expectedMoveCount)
@@ -532,7 +532,7 @@ func TestLoadBalance_PerShardCooldownSkipsHotShard(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -586,7 +586,7 @@ func TestLoadBalance_NoDestinations(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -644,7 +644,7 @@ func TestLoadBalance_ExecutorRemovedFromDestination(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	distribution := assignment.FromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)

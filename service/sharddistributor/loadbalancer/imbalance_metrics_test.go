@@ -51,7 +51,7 @@ func loadBalancingModeConfig(mode string) *config.Config {
 }
 
 func testDistribution() *assignment.Distribution {
-	return assignment.FromShardsByExecutor(map[string][]string{
+	return assignment.DistributionFromShardsByExecutor(map[string][]string{
 		"exec-1": {"shard-1", "shard-2"},
 		"exec-2": {"shard-3"},
 	})

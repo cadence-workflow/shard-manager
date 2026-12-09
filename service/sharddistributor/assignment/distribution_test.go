@@ -10,7 +10,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-func TestFromAssignedStates(t *testing.T) {
+func TestDistributionFromAssignedStates(t *testing.T) {
 	assignedStates := map[string]store.AssignedState{
 		"exec-1": {AssignedShards: map[string]*types.ShardAssignment{
 			"shard-2": {Status: types.AssignmentStatusREADY},
@@ -19,9 +19,9 @@ func TestFromAssignedStates(t *testing.T) {
 		"exec-empty": {},
 	}
 
-	distribution := FromAssignedStates(assignedStates)
+	distribution := DistributionFromAssignedStates(assignedStates)
 
-	expectedDistribution := FromShardsByExecutor(map[string][]string{
+	expectedDistribution := DistributionFromShardsByExecutor(map[string][]string{
 		"exec-1":     {"shard-1", "shard-2"},
 		"exec-empty": {},
 	})
@@ -29,51 +29,51 @@ func TestFromAssignedStates(t *testing.T) {
 }
 
 func TestDistribution_Assign(t *testing.T) {
-	distribution := FromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}})
+	distribution := DistributionFromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}})
 
 	distribution.Assign("shard-1", "exec-2")
 
 	owner, hasOwner := distribution.OwnerOf("shard-1")
 	require.True(t, hasOwner)
 	assert.Equal(t, "exec-2", owner)
-	expectedDistribution := FromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {"shard-1"}})
+	expectedDistribution := DistributionFromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {"shard-1"}})
 	assert.Equal(t, expectedDistribution, distribution, "the previous owner should no longer hold the shard, and the new owner should be added")
 }
 
 func TestDistribution_ApplyMove(t *testing.T) {
 	t.Run("moves the shard from its owner", func(t *testing.T) {
-		distribution := FromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}, "exec-2": {}})
+		distribution := DistributionFromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}, "exec-2": {}})
 		move := Move{ShardID: "shard-1", From: "exec-1", To: "exec-2"}
 
 		err := distribution.ApplyMove(move)
 
 		require.NoError(t, err)
-		expectedDistribution := FromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {"shard-1"}})
+		expectedDistribution := DistributionFromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {"shard-1"}})
 		assert.Equal(t, expectedDistribution, distribution)
 	})
 
 	t.Run("fails and changes nothing when the source does not hold the shard", func(t *testing.T) {
 		shardsByExecutor := map[string][]string{"exec-1": {"shard-1"}, "exec-2": {}}
-		distribution := FromShardsByExecutor(shardsByExecutor)
+		distribution := DistributionFromShardsByExecutor(shardsByExecutor)
 		move := Move{ShardID: "shard-1", From: "exec-2", To: "exec-1"}
 
 		err := distribution.ApplyMove(move)
 
 		assert.ErrorContains(t, err, "shard shard-1 not found in source executor exec-2")
-		unchangedDistribution := FromShardsByExecutor(shardsByExecutor)
+		unchangedDistribution := DistributionFromShardsByExecutor(shardsByExecutor)
 		assert.Equal(t, unchangedDistribution, distribution)
 	})
 }
 
 func TestDistribution_Clone(t *testing.T) {
 	shardsByExecutor := map[string][]string{"exec-1": {"shard-1"}, "exec-2": {}}
-	distribution := FromShardsByExecutor(shardsByExecutor)
+	distribution := DistributionFromShardsByExecutor(shardsByExecutor)
 
 	clone := distribution.Clone()
 	clone.Assign("shard-1", "exec-2")
 	clone.AddExecutor("exec-3")
 
-	unchangedDistribution := FromShardsByExecutor(shardsByExecutor)
+	unchangedDistribution := DistributionFromShardsByExecutor(shardsByExecutor)
 	assert.Equal(t, unchangedDistribution, distribution, "changing the clone should not change the original")
 	owner, _ := distribution.OwnerOf("shard-1")
 	assert.Equal(t, "exec-1", owner)

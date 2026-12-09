@@ -46,11 +46,11 @@ func TestPrepareAssignmentStatistics(t *testing.T) {
 		sourceShardID:      sourceShardStatistics,
 		destinationShardID: destinationShardStatistics,
 	}
-	previousDistribution := assignment.FromShardsByExecutor(map[string][]string{
+	previousDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 		sourceExecutorID:      {movedShardID, sourceShardID, unmeasuredSourceShardID},
 		destinationExecutorID: {destinationShardID},
 	})
-	newDistribution := assignment.FromShardsByExecutor(map[string][]string{
+	newDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 		sourceExecutorID:      {sourceShardID, unmeasuredSourceShardID},
 		destinationExecutorID: {movedShardID, destinationShardID, newShardID},
 	})

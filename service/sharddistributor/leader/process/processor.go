@@ -334,7 +334,7 @@ func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg 
 		return nil
 	}
 
-	storedDistribution := assignment.FromAssignedStates(namespaceState.ShardAssignments)
+	storedDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	plan, err := p.planDistribution(namespaceCfg, namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
 	if err != nil {
 		return err

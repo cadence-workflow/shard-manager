@@ -51,11 +51,11 @@ func TestKeepAssignableShards(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			storedDistribution := assignment.FromShardsByExecutor(tc.storedShards)
+			storedDistribution := assignment.DistributionFromShardsByExecutor(tc.storedShards)
 
 			keptDistribution, shardsToReassign := keepAssignableShards(storedDistribution, tc.shardNum, tc.assignableExecutors, tc.drainedShards)
 
-			expectedKeptDistribution := assignment.FromShardsByExecutor(tc.expectedKeptShards)
+			expectedKeptDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedKeptShards)
 			assert.Equal(t, expectedKeptDistribution, keptDistribution)
 			assert.Equal(t, tc.expectedShardsToReassign, shardsToReassign)
 		})
@@ -108,7 +108,7 @@ func TestFillEmptyExecutors(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			distribution := assignment.FromShardsByExecutor(c.shardsByExecutor)
+			distribution := assignment.DistributionFromShardsByExecutor(c.shardsByExecutor)
 			originalDistribution := distribution.Clone()
 
 			filledDistribution := fillEmptyExecutors(distribution)
@@ -149,11 +149,11 @@ func TestReassignShards(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			distribution := assignment.FromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {}, "exec-3": {}})
+			distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {}, "exec-3": {}})
 
 			reassignedDistribution := reassignShards(distribution, shardsToReassign, assignableExecutorIDs, tc.roundRobinStart)
 
-			expectedReassignedDistribution := assignment.FromShardsByExecutor(tc.expectedShards)
+			expectedReassignedDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedShards)
 			assert.Equal(t, expectedReassignedDistribution, reassignedDistribution)
 			assert.Zero(t, distribution.AssignedShardCount(), "the given distribution should not change")
 		})
@@ -162,7 +162,7 @@ func TestReassignShards(t *testing.T) {
 
 func TestApplyMoves(t *testing.T) {
 	t.Run("applies the moves in order", func(t *testing.T) {
-		distribution := assignment.FromShardsByExecutor(map[string][]string{
+		distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 			"exec-a": {"shard-1", "shard-2"},
 			"exec-b": {"shard-3", "shard-4"},
 		})
@@ -175,7 +175,7 @@ func TestApplyMoves(t *testing.T) {
 		movedDistribution, err := applyMoves(distribution, moves)
 
 		require.NoError(t, err)
-		expectedMovedDistribution := assignment.FromShardsByExecutor(map[string][]string{
+		expectedMovedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 			"exec-a": {"shard-2", "shard-3"},
 			"exec-b": {"shard-1", "shard-4"},
 		})
@@ -184,7 +184,7 @@ func TestApplyMoves(t *testing.T) {
 	})
 
 	t.Run("shard not found in source returns error", func(t *testing.T) {
-		distribution := assignment.FromShardsByExecutor(map[string][]string{
+		distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 			"exec-a": {"shard-1"},
 			"exec-b": {"shard-2"},
 		})

@@ -1005,7 +1005,7 @@ func TestBuildHandoverStats_MultipleShards(t *testing.T) {
 	now := time.Now().UTC()
 	executorID := "exec-1"
 	shardIDs := []string{"shard-1", "shard-2"}
-	storedDistribution := assignment.FromShardsByExecutor(map[string][]string{"old-active": {"shard-1"}})
+	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"old-active": {"shard-1"}})
 	namespaceState := &store.NamespaceState{
 		Executors: map[string]store.HeartbeatState{
 			"old-active": {
@@ -1126,7 +1126,7 @@ func TestFindShardsToWrite(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			plannedDistribution := assignment.FromShardsByExecutor(tc.plannedShards)
+			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
 
 			shardsToWriteByExecutor := findShardsToWrite(tc.storedAssignedStates, plannedDistribution)
 

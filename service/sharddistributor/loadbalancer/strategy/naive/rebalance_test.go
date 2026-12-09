@@ -227,7 +227,7 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			distribution := assignment.FromShardsByExecutor(tc.currentAssignments)
+			distribution := assignment.DistributionFromShardsByExecutor(tc.currentAssignments)
 			originalDistribution := distribution.Clone()
 
 			moves, err := PlanRebalance(
@@ -258,7 +258,7 @@ func TestPlanRebalanceEmitsMovedLoad(t *testing.T) {
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, expectedMovedLoad).Times(1)
 
 	shardLoads := map[string]float64{"shard-1": 5, "shard-2": movedShardReportedLoad, "shard-3": 20}
-	distribution := assignment.FromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}, "exec-2": {"shard-2", "shard-3"}})
+	distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}, "exec-2": {"shard-2", "shard-3"}})
 
 	_, err := PlanRebalance(
 		testNaiveConfig(2),

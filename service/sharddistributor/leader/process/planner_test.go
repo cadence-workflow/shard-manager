@@ -171,9 +171,9 @@ func TestFillEmptyExecutors(t *testing.T) {
 	}
 }
 
-func TestReassignShards(t *testing.T) {
+func TestAssignShardsWithoutOwner(t *testing.T) {
 	assignableExecutorIDs := []string{"exec-1", "exec-2", "exec-3"}
-	shardsToReassign := []string{"0", "1", "2", "3"}
+	shardsWithoutOwner := []string{"0", "1", "2", "3"}
 
 	tests := []struct {
 		name            string
@@ -196,10 +196,10 @@ func TestReassignShards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-1": {}, "exec-2": {}, "exec-3": {}})
 
-			reassignedDistribution := reassignShards(distribution, shardsToReassign, assignableExecutorIDs, tc.roundRobinStart)
+			assignedDistribution := assignShardsWithoutOwner(distribution, shardsWithoutOwner, assignableExecutorIDs, tc.roundRobinStart)
 
-			expectedReassignedDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedShards)
-			assert.Equal(t, expectedReassignedDistribution, reassignedDistribution)
+			expectedDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedShards)
+			assert.Equal(t, expectedDistribution, assignedDistribution)
 			assert.Zero(t, distribution.AssignedShardCount(), "the given distribution should not change")
 		})
 	}

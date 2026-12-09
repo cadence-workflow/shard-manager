@@ -26,17 +26,17 @@ func (p *namespaceProcessor) planDistribution(
 ) (distributionPlan, error) {
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 
-	distribution := keepShardsOnAssignableExecutors(storedDistribution, p.namespaceCfg.ShardNum, assignableExecutors, namespaceState.DrainedShards)
-	shardsWithoutOwner := findShardsWithoutOwner(distribution, p.namespaceCfg.ShardNum, namespaceState.DrainedShards)
-	distribution = fillEmptyExecutors(distribution)
+	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.namespaceCfg.ShardNum, assignableExecutors, namespaceState.DrainedShards)
+	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.namespaceCfg.ShardNum, namespaceState.DrainedShards)
+	plannedDistribution = fillEmptyExecutors(plannedDistribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
-	distribution = reassignShards(distribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
+	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
 
 	loadBalanceMoves, err := loadbalancer.PlanRebalance(
 		p.sdConfig,
 		p.namespaceCfg.Name,
 		namespaceState,
-		distribution,
+		plannedDistribution,
 		p.timeSource.Now(),
 		p.logger,
 		metricsLoopScope,
@@ -44,13 +44,13 @@ func (p *namespaceProcessor) planDistribution(
 	if err != nil {
 		return distributionPlan{}, fmt.Errorf("load balance: %w", err)
 	}
-	distribution, err = applyMoves(distribution, loadBalanceMoves)
+	plannedDistribution, err = applyMoves(plannedDistribution, loadBalanceMoves)
 	if err != nil {
 		return distributionPlan{}, fmt.Errorf("apply load balance moves: %w", err)
 	}
 
 	plan := distributionPlan{
-		distribution:     distribution,
+		distribution:     plannedDistribution,
 		reassignedShards: shardsWithoutOwner,
 	}
 	return plan, nil
@@ -149,20 +149,20 @@ func fillEmptyExecutors(distribution *assignment.Distribution) *assignment.Distr
 	return filledDistribution
 }
 
-// reassignShards returns the distribution with the shards handed out round robin to the assignable
-// executors, starting at assignableExecutorIDs[roundRobinStart].
-func reassignShards(
+// assignShardsWithoutOwner returns the distribution with the shards handed out round robin to the
+// assignable executors, starting at assignableExecutorIDs[roundRobinStart].
+func assignShardsWithoutOwner(
 	distribution *assignment.Distribution,
-	shardsToReassign []string,
+	shardsWithoutOwner []string,
 	assignableExecutorIDs []string,
 	roundRobinStart int,
 ) *assignment.Distribution {
-	reassignedDistribution := distribution.Clone()
-	for i, shardID := range shardsToReassign {
+	assignedDistribution := distribution.Clone()
+	for i, shardID := range shardsWithoutOwner {
 		executorID := assignableExecutorIDs[(roundRobinStart+i)%len(assignableExecutorIDs)]
-		reassignedDistribution.Assign(shardID, executorID)
+		assignedDistribution.Assign(shardID, executorID)
 	}
-	return reassignedDistribution
+	return assignedDistribution
 }
 
 func applyMoves(distribution *assignment.Distribution, moves []assignment.Move) (*assignment.Distribution, error) {

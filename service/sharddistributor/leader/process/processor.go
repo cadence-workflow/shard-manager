@@ -293,12 +293,10 @@ func (p *namespaceProcessor) identifyStaleShardStats(namespaceState *store.Names
 
 // rebalanceShards is the core logic for distributing shards among active executors.
 func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
-	fixedShardNum := p.sdConfig.FixedShardNum(p.namespaceCfg.Name)
-	namespaceCfg := config.EffectiveNamespace(p.namespaceCfg, fixedShardNum)
 	metricsLoopScope := p.metricsClient.Scope(
 		metrics.ShardDistributorAssignLoopScope,
-		metrics.NamespaceTag(namespaceCfg.Name),
-		metrics.NamespaceTypeTag(namespaceCfg.Type),
+		metrics.NamespaceTag(p.namespaceCfg.Name),
+		metrics.NamespaceTypeTag(p.namespaceCfg.Type),
 	)
 
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopAttempts, 1)
@@ -318,10 +316,10 @@ func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
 
-	return p.rebalanceShardsImpl(ctx, namespaceCfg, metricsLoopScope)
+	return p.rebalanceShardsImpl(ctx, metricsLoopScope)
 }
 
-func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceCfg config.Namespace, metricsLoopScope metrics.Scope) (err error) {
+func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoopScope metrics.Scope) (err error) {
 	namespaceState, err := p.shardStore.GetState(ctx, p.namespaceCfg.Name)
 	if err != nil {
 		return fmt.Errorf("get state: %w", err)
@@ -358,7 +356,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceC
 		assignableExecutors[executorID] = struct{}{}
 	}
 
-	shardsToReassign, currentAssignments := findShardsToReassign(namespaceCfg.ShardNum, assignableExecutors, namespaceState)
+	shardsToReassign, currentAssignments := findShardsToReassign(p.namespaceCfg.ShardNum, assignableExecutors, namespaceState)
 
 	executorsToUnassign := findExecutorsToUnassign(namespaceState, assignableExecutors, staleExecutors)
 	if len(executorsToUnassign) > 0 {

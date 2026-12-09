@@ -342,21 +342,26 @@ func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg 
 	p.emitPlanMetrics(namespaceCfg.Name, namespaceState, assignableExecutors, plan, metricsLoopScope)
 	plannedDistribution := plan.distribution
 
-	assignmentTime := p.timeSource.Now().UTC()
-	assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, plannedDistribution, staleExecutors, assignmentTime)
-	nothingToWrite := len(assignShardsRequest.ShardAssignments) == 0 && len(assignShardsRequest.ExecutorsToDelete) == 0
-	if nothingToWrite {
+	// Changes that do not fit in this rebalance's writes wait for the next rebalance, which plans again from
+	// what this one wrote.
+	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, plannedDistribution)
+	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
+	maxWrites := p.sdConfig.MaxAssignShardsWritesPerRebalance()
+	writes := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, staleExecutors, maxChangedExecutors, maxWrites)
+	p.emitDeferredShards(writes.deferredShards, metricsLoopScope)
+	if len(writes.steps) == 0 {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
 		return nil
 	}
 
-	p.logger.Info("Applying new shard distribution.")
-	err = p.shardStore.AssignShards(ctx, namespaceCfg.Name, assignShardsRequest, p.election.Guard())
+	p.logger.Info("Applying new shard distribution.", tag.Dynamic("writes", len(writes.steps)))
+	assignmentTime := p.timeSource.Now().UTC()
+	writtenDistribution, err := p.writeAssignmentSteps(ctx, namespaceCfg.Name, namespaceState, storedDistribution, writes.steps, assignmentTime)
 	if err != nil {
-		return fmt.Errorf("assign shards: %w", err)
+		return err
 	}
 
-	p.recordAssignmentStatistics(ctx, storedDistribution, plannedDistribution, namespaceState.ShardStats, assignmentTime)
+	p.recordAssignmentStatistics(ctx, storedDistribution, writtenDistribution, namespaceState.ShardStats, assignmentTime)
 	return nil
 }
 
@@ -412,17 +417,45 @@ func (p *namespaceProcessor) emitPlanMetrics(
 	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, namespace, metricsLoopScope, plan.distribution, namespaceState)
 }
 
+func (p *namespaceProcessor) emitDeferredShards(deferredShards int, metricsLoopScope metrics.Scope) {
+	if deferredShards > 0 {
+		p.logger.Info("Assignment changes do not fit in this rebalance, deferring the rest to the next one",
+			tag.Dynamic("deferred-shards", deferredShards))
+	}
+	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDeferredShards, int64(deferredShards))
+}
+
+// writeAssignmentSteps writes the steps in order and returns the distribution they wrote. It stops at the
+// first failed write, and the writes before it stay.
+func (p *namespaceProcessor) writeAssignmentSteps(
+	ctx context.Context,
+	namespace string,
+	namespaceState *store.NamespaceState,
+	storedDistribution *assignment.Distribution,
+	steps []assignmentStep,
+	assignmentTime time.Time,
+) (*assignment.Distribution, error) {
+	writtenDistribution := storedDistribution
+	for _, step := range steps {
+		assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, step, assignmentTime)
+		err := p.shardStore.AssignShards(ctx, namespace, assignShardsRequest, p.election.Guard())
+		if err != nil {
+			return nil, fmt.Errorf("assign shards: %w", err)
+		}
+		writtenDistribution = step.distribution
+	}
+	return writtenDistribution, nil
+}
+
 func (p *namespaceProcessor) buildAssignShardsRequest(
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
-	plannedDistribution *assignment.Distribution,
-	staleExecutors map[string]struct{},
+	step assignmentStep,
 	assignmentTime time.Time,
 ) store.AssignShardsRequest {
-	executorIDsToWrite := executorsToWrite(namespaceState.ShardAssignments, plannedDistribution, staleExecutors)
-	assignedStates := make(map[string]store.AssignedState, len(executorIDsToWrite))
-	for _, executorID := range executorIDsToWrite {
-		shardsToWrite := plannedDistribution.ShardsOf(executorID)
+	assignedStates := make(map[string]store.AssignedState, len(step.executorsToWrite))
+	for _, executorID := range step.executorsToWrite {
+		shardsToWrite := step.distribution.ShardsOf(executorID)
 		assignedShardsMap := make(map[string]*types.ShardAssignment, len(shardsToWrite))
 		for _, shardID := range shardsToWrite {
 			assignedShardsMap[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
@@ -438,7 +471,7 @@ func (p *namespaceProcessor) buildAssignShardsRequest(
 
 	assignShardsRequest := store.AssignShardsRequest{
 		ShardAssignments:  assignedStates,
-		ExecutorsToDelete: slices.Collect(maps.Keys(staleExecutors)),
+		ExecutorsToDelete: step.executorsToDelete,
 	}
 	return assignShardsRequest
 }
@@ -607,51 +640,23 @@ func findDrainedAssignedShards(namespaceState *store.NamespaceState, assignableE
 	return slices.Collect(maps.Keys(drainedAssignedShards))
 }
 
-// executorsToWrite returns every executor whose stored shards do not match the plan. An executor in
-// plannedDistribution without an assigned state is new and gets one, also without shards. An executor with
-// stored shards but not in plannedDistribution is emptied.
-func executorsToWrite(
-	storedAssignedStates map[string]store.AssignedState,
-	plannedDistribution *assignment.Distribution,
-	staleExecutors map[string]struct{},
-) []string {
-	var executorIDsToWrite []string
+// findExecutorsToRewrite returns the planned executors whose assigned state needs a write even when none
+// of their shards move, because it is missing or holds a shard that is not READY.
+func findExecutorsToRewrite(storedAssignedStates map[string]store.AssignedState, plannedDistribution *assignment.Distribution) map[string]struct{} {
+	executorsToRewrite := make(map[string]struct{})
 	for _, executorID := range plannedDistribution.Executors() {
-		plannedShards := plannedDistribution.ShardsOf(executorID)
 		assignedState, hasAssignedState := storedAssignedStates[executorID]
-		storedShardsMatchPlan := hasAssignedState && shardsMatchPlan(assignedState.AssignedShards, plannedShards)
-		if !storedShardsMatchPlan {
-			executorIDsToWrite = append(executorIDsToWrite, executorID)
+		if !hasAssignedState || !allShardsReady(assignedState.AssignedShards) {
+			executorsToRewrite[executorID] = struct{}{}
 		}
 	}
-
-	for executorID, assignedState := range storedAssignedStates {
-		if plannedDistribution.HasExecutor(executorID) {
-			continue
-		}
-		// Stale executors are deleted, so they get no assigned state.
-		if _, isStale := staleExecutors[executorID]; isStale {
-			continue
-		}
-		// An already emptied assigned state needs no write. Without this the executor would be rewritten on
-		// every loop and the distribution would never settle.
-		if len(assignedState.AssignedShards) == 0 {
-			continue
-		}
-		executorIDsToWrite = append(executorIDsToWrite, executorID)
-	}
-	return executorIDsToWrite
+	return executorsToRewrite
 }
 
-// shardsMatchPlan reports whether the stored shards are exactly the planned shards, each with status READY
-// so the executor runs it.
-func shardsMatchPlan(storedShards map[string]*types.ShardAssignment, plannedShards []string) bool {
-	if len(storedShards) != len(plannedShards) {
-		return false
-	}
-	for _, shardID := range plannedShards {
-		shardAssignment, ok := storedShards[shardID]
-		if !ok || shardAssignment.GetStatus() != types.AssignmentStatusREADY {
+// allShardsReady reports whether every shard has status READY, so the executor runs it.
+func allShardsReady(storedShards map[string]*types.ShardAssignment) bool {
+	for _, shardAssignment := range storedShards {
+		if shardAssignment.GetStatus() != types.AssignmentStatusREADY {
 			return false
 		}
 	}

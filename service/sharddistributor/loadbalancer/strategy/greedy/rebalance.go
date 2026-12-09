@@ -24,12 +24,13 @@ type moveCandidate struct {
 	to           string
 }
 
-// PlanRebalance returns shard moves that balance the load of the distribution.
+// PlanRebalance returns shard moves that balance the load of the distribution. It does not change the
+// distribution.
 func PlanRebalance(
 	cfg config.LoadBalancingGreedyConfig,
 	namespace string,
 	namespaceState *store.NamespaceState,
-	distribution assignment.DistributionReader,
+	distribution *assignment.Distribution,
 	now time.Time,
 	logger log.Logger,
 	metricsScope metrics.Scope,
@@ -81,7 +82,7 @@ func PlanRebalance(
 	return moves, nil
 }
 
-func computeExecutorLoads(distribution assignment.DistributionReader, state *store.NamespaceState) (map[string]float64, float64, bool) {
+func computeExecutorLoads(distribution *assignment.Distribution, state *store.NamespaceState) (map[string]float64, float64, bool) {
 	executorIDs := distribution.Executors()
 	if len(executorIDs) == 0 {
 		return nil, 0, false
@@ -177,7 +178,7 @@ func planAndApplyNextMove(
 // only when the namespace is severely imbalanced.
 func selectDestinationExecutor(
 	destinationExecutors []string,
-	workingDistribution assignment.DistributionReader,
+	workingDistribution *assignment.Distribution,
 	namespaceState *store.NamespaceState,
 	loads map[string]float64,
 	meanLoad float64,
@@ -208,7 +209,7 @@ func selectDestinationExecutor(
 func findNextMoveCandidate(
 	sourceExecutors []string,
 	destinationExecutor string,
-	workingDistribution assignment.DistributionReader,
+	workingDistribution *assignment.Distribution,
 	shardStats map[string]store.ShardStatistics,
 	loads map[string]float64,
 	movedShards map[string]struct{},
@@ -307,7 +308,7 @@ func sortByDescendingLoad(executors []string, executorLoads map[string]float64) 
 }
 
 func findBestShardForMove(
-	workingDistribution assignment.DistributionReader,
+	workingDistribution *assignment.Distribution,
 	shardStats map[string]store.ShardStatistics,
 	source string,
 	destination string,

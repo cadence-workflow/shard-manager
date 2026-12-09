@@ -16,7 +16,7 @@ func EmitAssignmentImbalanceMetrics(
 	cfg *config.Config,
 	namespace string,
 	metricsScope metrics.Scope,
-	distribution assignment.DistributionReader,
+	distribution *assignment.Distribution,
 	namespaceState *store.NamespaceState,
 ) {
 	if metricsScope == nil || namespaceState == nil {

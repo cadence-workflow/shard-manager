@@ -10,8 +10,8 @@ import (
 // PrepareAssignmentStatistics returns complete statistics maps for executors
 // affected by an assignment change.
 func PrepareAssignmentStatistics(
-	previousDistribution assignment.DistributionReader,
-	newDistribution assignment.DistributionReader,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 	previousStatistics map[string]store.ShardStatistics,
 	now time.Time,
 ) []store.ExecutorShardStatistics {
@@ -27,8 +27,8 @@ func PrepareAssignmentStatistics(
 }
 
 func findAffectedExecutors(
-	previousDistribution assignment.DistributionReader,
-	newDistribution assignment.DistributionReader,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 ) map[string]struct{} {
 	executorsAffectedByAssignmentChange := make(map[string]struct{})
 	for _, newOwnerID := range newDistribution.Executors() {
@@ -49,8 +49,8 @@ func findAffectedExecutors(
 
 func buildStatisticsUpdates(
 	executorsAffectedByAssignmentChange map[string]struct{},
-	previousDistribution assignment.DistributionReader,
-	newDistribution assignment.DistributionReader,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 	previousStatistics map[string]store.ShardStatistics,
 	now time.Time,
 ) []store.ExecutorShardStatistics {

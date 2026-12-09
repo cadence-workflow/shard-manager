@@ -9,7 +9,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 )
 
-func TestKeepAssignableShards(t *testing.T) {
+func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 	tests := []struct {
 		name                string
 		storedShards        map[string][]string
@@ -17,33 +17,38 @@ func TestKeepAssignableShards(t *testing.T) {
 		assignableExecutors map[string]struct{}
 		drainedShards       map[string]struct{}
 
-		expectedKeptShards       map[string][]string
-		expectedShardsToReassign []string
+		expectedKeptShards map[string][]string
 	}{
 		{
-			name:                "assignable executors keep their shards and get unowned ones reassigned",
+			name:                "assignable executors keep their shards, also the ones without shards",
 			storedShards:        map[string][]string{"exec-1": {"0"}},
 			shardNum:            3,
 			assignableExecutors: map[string]struct{}{"exec-1": {}, "exec-2": {}},
 
-			expectedKeptShards:       map[string][]string{"exec-1": {"0"}, "exec-2": {}},
-			expectedShardsToReassign: []string{"1", "2"},
+			expectedKeptShards: map[string][]string{"exec-1": {"0"}, "exec-2": {}},
 		},
 		{
-			name:                "shards of an executor that is not assignable need a new owner",
+			name:                "shards of an executor that is not assignable are not kept",
 			storedShards:        map[string][]string{"exec-1": {"0"}, "exec-draining": {"1"}},
 			shardNum:            2,
 			assignableExecutors: map[string]struct{}{"exec-1": {}},
 
-			expectedKeptShards:       map[string][]string{"exec-1": {"0"}},
-			expectedShardsToReassign: []string{"1"},
+			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
 		},
 		{
-			name:                "drained shards are neither kept nor reassigned",
+			name:                "drained shards are not kept",
 			storedShards:        map[string][]string{"exec-1": {"0", "1"}},
-			shardNum:            3,
+			shardNum:            2,
 			assignableExecutors: map[string]struct{}{"exec-1": {}},
-			drainedShards:       map[string]struct{}{"1": {}, "2": {}},
+			drainedShards:       map[string]struct{}{"1": {}},
+
+			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
+		},
+		{
+			name:                "shards outside the shard range are not kept",
+			storedShards:        map[string][]string{"exec-1": {"0", "5"}},
+			shardNum:            2,
+			assignableExecutors: map[string]struct{}{"exec-1": {}},
 
 			expectedKeptShards: map[string][]string{"exec-1": {"0"}},
 		},
@@ -53,11 +58,51 @@ func TestKeepAssignableShards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			storedDistribution := assignment.DistributionFromShardsByExecutor(tc.storedShards)
 
-			keptDistribution, shardsToReassign := keepAssignableShards(storedDistribution, tc.shardNum, tc.assignableExecutors, tc.drainedShards)
+			keptDistribution := keepShardsOnAssignableExecutors(storedDistribution, tc.shardNum, tc.assignableExecutors, tc.drainedShards)
 
 			expectedKeptDistribution := assignment.DistributionFromShardsByExecutor(tc.expectedKeptShards)
 			assert.Equal(t, expectedKeptDistribution, keptDistribution)
-			assert.Equal(t, tc.expectedShardsToReassign, shardsToReassign)
+		})
+	}
+}
+
+func TestFindShardsWithoutOwner(t *testing.T) {
+	tests := []struct {
+		name          string
+		shards        map[string][]string
+		shardNum      int64
+		drainedShards map[string]struct{}
+
+		expectedShardsWithoutOwner []string
+	}{
+		{
+			name:                       "shards no executor holds have no owner",
+			shards:                     map[string][]string{"exec-1": {"0"}, "exec-2": {}},
+			shardNum:                   3,
+			expectedShardsWithoutOwner: []string{"1", "2"},
+		},
+		{
+			name:                       "drained shards are left out",
+			shards:                     map[string][]string{"exec-1": {"0"}},
+			shardNum:                   3,
+			drainedShards:              map[string]struct{}{"1": {}},
+			expectedShardsWithoutOwner: []string{"2"},
+		},
+		{
+			name:                       "every shard has an owner",
+			shards:                     map[string][]string{"exec-1": {"0", "1"}},
+			shardNum:                   2,
+			expectedShardsWithoutOwner: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			distribution := assignment.DistributionFromShardsByExecutor(tc.shards)
+
+			shardsWithoutOwner := findShardsWithoutOwner(distribution, tc.shardNum, tc.drainedShards)
+
+			assert.Equal(t, tc.expectedShardsWithoutOwner, shardsWithoutOwner)
 		})
 	}
 }

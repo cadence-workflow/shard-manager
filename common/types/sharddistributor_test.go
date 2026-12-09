@@ -129,3 +129,28 @@ func TestGetShardOwnerResponse_GetNamespace(t *testing.T) {
 		})
 	}
 }
+
+func TestShardAssignment_GetEpoch(t *testing.T) {
+	tests := []struct {
+		name       string
+		assignment *ShardAssignment
+		want       int64
+	}{
+		{
+			name:       "nil assignment",
+			assignment: nil,
+			want:       0,
+		},
+		{
+			name:       "has epoch",
+			assignment: &ShardAssignment{Epoch: 7},
+			want:       7,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.assignment.GetEpoch())
+		})
+	}
+}

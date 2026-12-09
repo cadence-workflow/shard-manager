@@ -1,12 +1,12 @@
-# Proposing Changes to Cadence
+# Proposing Changes to Shard Manager
 
 ## Introduction
 
-The design process for changes to Cadence is modeled on the [proposal process used by the M3 project](https://github.com/m3db/proposal).
+The design process for changes to Shard Manager is modeled on the [proposal process used by the M3 project](https://github.com/m3db/proposal).
 
 ## Process
 
-- [Create an issue](https://github.com/cadence-workflow/cadence/issues/new) describing the proposal.
+- [Create an issue](https://github.com/cadence-workflow/shard-manager/issues/new/choose) describing the proposal.
 
 - Like any GitHub issue, a proposal issue is followed by an initial discussion about the suggestion. For Proposal issues:
 
@@ -28,7 +28,7 @@ The design process for changes to Cadence is modeled on the [proposal process us
   - The goal of the final discussion is to reach agreement on the next step: (1) accept or (2) decline.
   - The discussion is expected to be resolved in a timely manner.
 
-- Once the design doc is agreed upon, the author shall export the contents of the Google Doc as a Markdown document and submit a PR to add it to the proposal repository.
+- Once the design doc is agreed upon, the author shall export the contents of the Google Doc as a Markdown document and submit a PR to add it to this repository.
 
   - Authors can use [gdocs2md](https://github.com/mangini/gdocs2md) to convert the document but any cleanup required must be done by hand.
   - The design doc should be checked in at `docs/design/XYZ-shortname.md`, where `XYZ` is the GitHub issue number and `shortname` is a short name (a few dash-separated words at most).

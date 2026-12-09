@@ -1,11 +1,11 @@
 ---
 name: QA/Help/Support
-about: Please use [Discussion](https://github.com/cadence-workflow/cadence/discussions) or [StackOverflow](https://stackoverflow.com/questions/tagged/cadence-workflow) for QA/Help/Support
+about: Please ask questions in the CNCF Slack (https://communityinviter.com/apps/cloud-native/cncf)
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-Please use [Discussion](https://github.com/cadence-workflow/cadence/discussions) or [StackOverflow](https://stackoverflow.com/questions/tagged/cadence-workflow) for QA/Help/Support.
-Do NOT use issue for this.
+Please ask questions in the [CNCF Slack](https://communityinviter.com/apps/cloud-native/cncf).
+Do NOT use issues for this.

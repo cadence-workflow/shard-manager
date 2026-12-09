@@ -1,6 +1,6 @@
 <!-- 1-2 line summary of WHAT changed technically:
 - Always link the relevant projects GitHub issue, unless it is a minor bugfix
-- Good: "Modified FailoverDomain mapper to allow null ActiveClusterName #320"
+- Good: "Cache the range cover per namespace so key lookups need no etcd read #253"
 - Bad: "added nil check" -->
 **What changed?**
 
@@ -9,21 +9,20 @@
 to understand the reasons for making this change (see https://cbea.ms/git-commit/#why-not-how).
 How did this work previously (and what was wrong with it)? What has changed, and why did you solve it 
 this way?
-- Good: "Active-active domains have independent cluster attributes per region. Previously,
-  modifying cluster attributes required spedifying the default ActiveClusterName which
-  updates the global domain default. This prevents operators from updating regional
-  configurations without affecting the primary cluster designation. This change allows
-  attribute updates to be independent of active cluster selection."
-- Bad: "Improves domain handling" -->
+- Good: "When the server moves all shards away from an executor, it answers the next
+  heartbeat with an empty assignment. The executor read the empty assignment as
+  'nothing to update' and kept running shards that other executors now own. The
+  executor now applies every successful heartbeat response, so it stops those shards."
+- Bad: "Improves executor handling" -->
 **Why?**
 
 
 <!-- Include specific test commands and setup. Please include the exact commands such that
 another maintainer or contributor can reproduce the test steps taken. 
 - e.g Unit test commands with exact invocation
-  `go test -v ./common/types/mapper/proto -run TestFailoverDomainRequest`
+  `go test -v ./common/types/mapper/proto -run TestGetShardOwnerRequestFuzz`
 - For integration tests include setup steps and test commands
-  Example: "Started local server with `./cadence start`, then ran `make test_e2e`"
+  Example: "Started etcd with `docker compose up -d etcd`, then ran `ETCD=1 make test`"
 - For local simulation testing include setup steps for the server and how you ran the tests
 - Good: Full commands that reviewers can copy-paste to verify
 - Bad: "Tested locally" or "Added tests" -->
@@ -46,8 +45,8 @@ Always ensure that the description contains a link to the relevant GitHub issue.
 **Release notes**
 
 
-<!-- Consider whether this change requires documentation updates in the Cadence-Docs repo
-- If yes: mention what needs updating (or link to docs PR in cadence-docs repo)
+<!-- Consider whether this change requires documentation updates in docs/ or the README
+- If yes: mention what needs updating (or link to the docs PR)
 - If in doubt, add a note about potential doc needs
 - Only mark N/A if you're certain no docs are affected -->
 **Documentation Changes**

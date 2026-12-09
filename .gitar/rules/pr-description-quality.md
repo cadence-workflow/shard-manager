@@ -1,6 +1,6 @@
 ---
 title: PR Description Quality Standards
-description: Ensures PR descriptions meet Cadence quality criteria using guidance from PR template
+description: Ensures PR descriptions meet Shard Manager quality criteria using guidance from PR template
 when: PR description is created or updated
 actions: Read PR template for guidance then report requirement status
 ---
@@ -38,7 +38,7 @@ From https://cbea.ms/git-commit/#why-not-how:
 
 3. **How did you test it?**
    - Concrete, copyable commands with exact invocations
-   - ✅ GOOD: `go test -v ./common/types/mapper/proto -run TestFailoverDomainRequest`
+   - ✅ GOOD: `go test -v ./common/types/mapper/proto -run TestGetShardOwnerRequestFuzz`
    - ❌ BAD: "Tested locally" or "See tests/foo_test.go"
    - For integration tests: setup steps + commands
    - For canary: which canary, environment, results

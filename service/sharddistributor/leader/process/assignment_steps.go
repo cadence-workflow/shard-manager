@@ -2,19 +2,12 @@ package process
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 )
-
-// assignmentSteps holds the writes from the stored distribution toward the planned one, split into steps
-// that each fit in one AssignShards request.
-type assignmentSteps struct {
-	steps []assignmentStep
-	// deferredShards counts the shard changes left for a later rebalance.
-	deferredShards int
-}
 
 type assignmentStep struct {
 	// distribution is the distribution once this step and the steps before it are written.
@@ -68,30 +61,32 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 	return true
 }
 
-// splitIntoSteps returns at most maxSteps steps, each changing at most maxChangedExecutors executors, that
-// move storedDistribution toward plannedDistribution. executorsToRewrite get an assigned state even when
-// none of their shards change, and a stale executor is deleted once it holds no shards.
+// splitIntoSteps returns the steps, each changing at most maxChangedExecutors executors, that move
+// storedDistribution to plannedDistribution. executorsToRewrite get an assigned state even when none of
+// their shards change, and a stale executor is deleted once it holds no shards. It returns an error when a
+// shard change needs more executors than one step allows, since that change could never be written.
 func splitIntoSteps(
 	storedDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
 	executorsToRewrite map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
-	maxSteps int,
-) assignmentSteps {
+) ([]assignmentStep, error) {
 	currentDistribution := storedDistribution
 	remainingRewrites := maps.Clone(executorsToRewrite)
 	remainingStaleExecutors := maps.Clone(staleExecutors)
 
-	var writes assignmentSteps
-	for len(writes.steps) < maxSteps {
-		step, deferredShards := nextAssignmentStep(currentDistribution, plannedDistribution, remainingRewrites, remainingStaleExecutors, maxChangedExecutors)
-		writes.deferredShards = deferredShards
+	var steps []assignmentStep
+	for {
+		step, skippedShardChanges := nextAssignmentStep(currentDistribution, plannedDistribution, remainingRewrites, remainingStaleExecutors, maxChangedExecutors)
 		stepChangesNothing := len(step.executorsToWrite) == 0 && len(step.executorsToDelete) == 0
 		if stepChangesNothing {
-			break
+			if skippedShardChanges > 0 {
+				return nil, fmt.Errorf("%d shard changes do not fit in a write of at most %d executors", skippedShardChanges, maxChangedExecutors)
+			}
+			return steps, nil
 		}
-		writes.steps = append(writes.steps, step)
+		steps = append(steps, step)
 
 		currentDistribution = step.distribution
 		for _, executorID := range step.executorsToWrite {
@@ -101,11 +96,11 @@ func splitIntoSteps(
 			delete(remainingStaleExecutors, executorID)
 		}
 	}
-	return writes
 }
 
 // nextAssignmentStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors, and the number of shard changes that did not fit. Shards that need a new owner go first.
+// maxChangedExecutors, and the number of shard changes left for a later step. Shards that need a new owner
+// go first.
 func nextAssignmentStep(
 	currentDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
@@ -121,10 +116,10 @@ func nextAssignmentStep(
 		changedExecutors:    make(map[string]struct{}),
 		maxChangedExecutors: maxChangedExecutors,
 	}
-	deferredShards := 0
+	skippedShardChanges := 0
 	for _, change := range shardChanges {
 		if !budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
-			deferredShards++
+			skippedShardChanges++
 			continue
 		}
 		if change.to == "" {
@@ -157,7 +152,7 @@ func nextAssignmentStep(
 		}
 		step.executorsToWrite = append(step.executorsToWrite, executorID)
 	}
-	return step, deferredShards
+	return step, skippedShardChanges
 }
 
 // findShardChanges returns a change for every shard whose planned owner differs from its current owner.

@@ -19,7 +19,6 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common"
 	"github.com/cadence-workflow/shard-manager/common/clock"
-	"github.com/cadence-workflow/shard-manager/common/dynamicconfig/dynamicproperties"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
@@ -41,7 +40,6 @@ type testDependencies struct {
 	observedLogs *observer.ObservedLogs
 
 	maxAssignShardsExecutors int
-	maxAssignShardsWrites    int
 }
 
 func setupProcessorTest(t *testing.T) *testDependencies {
@@ -55,7 +53,6 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 		cfg:        config.Namespace{Name: "test-ns", ShardNum: 2, Type: config.NamespaceTypeFixed},
 
 		maxAssignShardsExecutors: 100,
-		maxAssignShardsWrites:    10,
 	}
 	deps.store.EXPECT().MaxAssignShardsExecutors().DoAndReturn(func() int {
 		return deps.maxAssignShardsExecutors
@@ -68,12 +65,6 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 			MaxDeviation: func(namespace string) float64 {
 				return 2.0
 			},
-		},
-		FixedShardNum: func(namespace string) int {
-			return 0
-		},
-		MaxAssignShardsWritesPerRebalance: func(...dynamicproperties.FilterOption) int {
-			return deps.maxAssignShardsWrites
 		},
 	}
 
@@ -126,6 +117,36 @@ func TestRunAndTerminate(t *testing.T) {
 	cancel()
 }
 
+func TestTerminate_DoesNotWaitForRebalanceCooldown(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election)
+
+	// The channel stays open, so only the end of the term can stop the loop.
+	updateChan := make(chan int64, 1)
+	updateChan <- 1
+	mocks.store.EXPECT().SubscribeToExecutorStatusChanges(gomock.Any(), mocks.cfg.Name).Return(updateChan, nil)
+	// Only the initial rebalance runs, the pending change ends with the term.
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{}, nil).Times(1)
+
+	require.NoError(t, processor.Run(context.Background()))
+	// The pending change is waiting for the cooldown.
+	mocks.timeSource.BlockUntil(1)
+
+	// The clock is never advanced, so the cooldown never expires.
+	done := make(chan struct{})
+	go func() {
+		assert.NoError(t, processor.Terminate(context.Background()))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Terminate waited for the rebalance cooldown")
+	}
+}
+
 func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
@@ -148,39 +169,7 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
-	require.NoError(t, err)
-}
-
-func TestRebalanceShards_FixedShardNumOverridesShardCount(t *testing.T) {
-	mocks := setupProcessorTest(t)
-	overriddenShardNum := 3
-	mocks.sdConfig.FixedShardNum = func(namespace string) int {
-		return overriddenShardNum
-	}
-	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-
-	executorID := "exec-1"
-
-	now := mocks.timeSource.Now()
-	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignmentsFor(executorID, "0", "1"),
-		},
-		Executors: map[string]store.HeartbeatState{
-			executorID: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-	}, nil)
-	mocks.election.EXPECT().Guard().Return(store.NopGuard())
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
-			assignedShards := slices.Sorted(maps.Keys(request.ShardAssignments[executorID].AssignedShards))
-			assert.Equal(t, []string{"0", "1", "2"}, assignedShards, "the executor should get the shard added by the override")
-			return nil
-		},
-	)
-
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -218,7 +207,7 @@ func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -282,7 +271,7 @@ func TestRebalanceShards_ClearsAssignmentOfLiveNonAssignableExecutor(t *testing.
 				},
 			)
 
-			err := processor.runAssignmentRound(context.Background())
+			err := processor.rebalanceShards(context.Background())
 			require.NoError(t, err)
 		})
 	}
@@ -325,7 +314,7 @@ func TestRebalanceShards_ExecutorStale(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -377,53 +366,35 @@ func TestRebalanceShards_WritesChangesOverStoreLimitInSeveralWrites(t *testing.T
 		),
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 
 	assert.ElementsMatch(t, []string{"exec-1", "exec-2"}, slices.Collect(maps.Values(ownersByShard)),
 		"each active executor should own one of the two shards")
 }
 
-func TestRebalanceShards_DefersChangesOverWriteLimit(t *testing.T) {
+func TestRebalanceShards_FailsWhenAShardMoveDoesNotFitInOneWrite(t *testing.T) {
 	mocks := setupProcessorTest(t)
-	mocks.maxAssignShardsExecutors = 2
-	mocks.maxAssignShardsWrites = 1
+	// A move changes its source and destination executor, so it needs room for two.
+	mocks.maxAssignShardsExecutors = 1
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-	testScope := tally.NewTestScope("test", nil)
-	processor.metricsClient = metrics.NewClient(testScope, metrics.ShardDistributor, metrics.MigrationConfig{})
 
 	now := mocks.timeSource.Now()
 	heartbeats := map[string]store.HeartbeatState{
-		"exec-1":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		"exec-2":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		"exec-stale": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now.Add(-2 * time.Second)},
+		"exec-1": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-2": {Status: types.ExecutorStatusDRAINING, LastHeartbeat: now},
 	}
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
 		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignmentsFor("exec-stale", "0", "1"),
+			ShardAssignments: map[string]store.AssignedState{
+				"exec-1": assignedStateWithShards("0"),
+				"exec-2": assignedStateWithShards("1"),
+			},
 		},
 		Executors: heartbeats}, nil)
-	mocks.election.EXPECT().Guard().Return(store.NopGuard())
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
-			// The write limit is used up after one move, so the other shard waits for the next rebalance.
-			require.Len(t, request.ShardAssignments, 2)
-			assert.Len(t, request.ShardAssignments["exec-stale"].AssignedShards, 1)
-			assert.Empty(t, request.ExecutorsToDelete, "the stale executor still holds a shard")
-			return nil
-		},
-	)
 
-	err := processor.runAssignmentRound(context.Background())
-	require.NoError(t, err)
-
-	entries := mocks.observedLogs.FilterMessage("Assignment changes do not fit in this rebalance, deferring the rest to the next one").All()
-	require.Len(t, entries, 1)
-	assert.Equal(t, zapcore.InfoLevel, entries[0].Level)
-
-	counters := testScope.Snapshot().Counters()
-	metricTags := "namespace=test-ns,namespace_type=fixed,operation=ShardAssignLoop"
-	assert.Equal(t, int64(1), counters["test.shard_distributor_shard_assign_deferred_shards+"+metricTags].Value())
+	err := processor.rebalanceShards(context.Background())
+	assert.ErrorContains(t, err, "split assignment into writes: 1 shard changes do not fit in a write of at most 1 executors")
 }
 
 func TestRebalanceShards_StopsAtFailedWrite(t *testing.T) {
@@ -448,7 +419,7 @@ func TestRebalanceShards_StopsAtFailedWrite(t *testing.T) {
 	errTermEnded := errors.New("term ended")
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(errTermEnded)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	assert.ErrorIs(t, err, errTermEnded)
 }
 
@@ -462,7 +433,7 @@ func TestRebalanceShards_NoActiveExecutors(t *testing.T) {
 	}
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -518,7 +489,7 @@ func TestRebalanceShards_EmitsDrainedHostsGauge(t *testing.T) {
 				DrainedHosts: tt.drainedHosts,
 			}, nil)
 
-			err := processor.runAssignmentRound(context.Background())
+			err := processor.rebalanceShards(context.Background())
 			require.NoError(t, err)
 
 			gauges := testScope.Snapshot().Gauges()
@@ -552,7 +523,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.runAssignmentRound(context.Background())
+		err := processor.rebalanceShards(context.Background())
 		require.NoError(t, err)
 	})
 
@@ -579,7 +550,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.runAssignmentRound(context.Background())
+		err := processor.rebalanceShards(context.Background())
 		require.NoError(t, err)
 	})
 }
@@ -690,7 +661,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	expectedErr := errors.New("store is down")
 
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(nil, expectedErr)
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 
@@ -700,7 +671,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(expectedErr)
-	err = processor.runAssignmentRound(context.Background())
+	err = processor.rebalanceShards(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 }
@@ -742,7 +713,7 @@ func TestRebalanceShards_NoShardsToReassign(t *testing.T) {
 		},
 		Executors: heartbeats}, nil)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 
 	gauges := testScope.Snapshot().Gauges()
@@ -789,7 +760,7 @@ func TestRebalanceShards_DrainedShardsAreDroppedFromExecutors(t *testing.T) {
 		})
 
 	// Triggering rebalance to reassign the shards
-	require.NoError(t, processor.runAssignmentRound(context.Background()))
+	require.NoError(t, processor.rebalanceShards(context.Background()))
 
 	require.Contains(t, request.ShardAssignments, "exec-1", "exec-1 had the drained shard")
 	assigned := request.ShardAssignments["exec-1"].AssignedShards
@@ -815,7 +786,7 @@ func TestRebalanceShards_AlreadyUnassignedDrainedShardsSkipAssign(t *testing.T) 
 		}}, nil)
 
 	// shards should not move, drained shards should not be assigned back
-	require.NoError(t, processor.runAssignmentRound(context.Background()))
+	require.NoError(t, processor.rebalanceShards(context.Background()))
 	assert.NotEmpty(t, mocks.observedLogs.FilterMessage("No changes to distribution detected. Skipping rebalance.").All())
 
 }
@@ -849,7 +820,7 @@ func TestRebalanceShards_WithUnassignedShards(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -896,7 +867,7 @@ func TestRebalanceShards_AppliesNaiveLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -979,7 +950,7 @@ func TestRebalanceShards_AppliesGreedyLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 	entries := logs.FilterMessage("failed to record shard statistics after assignment").All()
 	require.Len(t, entries, 1)
@@ -1219,6 +1190,7 @@ func TestFindExecutorsToRewrite(t *testing.T) {
 		name                 string
 		storedAssignedStates map[string]store.AssignedState
 		plannedShards        map[string][]string
+		staleExecutors       map[string]struct{}
 
 		expectedExecutorsToRewrite map[string]struct{}
 	}{
@@ -1241,22 +1213,51 @@ func TestFindExecutorsToRewrite(t *testing.T) {
 			expectedExecutorsToRewrite: map[string]struct{}{"exec-new": {}},
 		},
 		{
-			name:                       "executor missing from the plan is not rewritten",
+			name:                       "executor missing from the plan with a shard that is not ready is rewritten",
 			storedAssignedStates:       map[string]store.AssignedState{"exec-draining": invalidAssignedState},
 			plannedShards:              map[string][]string{},
+			expectedExecutorsToRewrite: map[string]struct{}{"exec-draining": {}},
+		},
+		{
+			name:                       "stale executor is not rewritten",
+			storedAssignedStates:       map[string]store.AssignedState{"exec-stale": invalidAssignedState},
+			plannedShards:              map[string][]string{},
+			staleExecutors:             map[string]struct{}{"exec-stale": {}},
 			expectedExecutorsToRewrite: map[string]struct{}{},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			storedDistribution := assignment.DistributionFromAssignedStates(tc.storedAssignedStates)
 			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
 
-			executorsToRewrite := findExecutorsToRewrite(tc.storedAssignedStates, plannedDistribution)
+			executorsToRewrite := findExecutorsToRewrite(tc.storedAssignedStates, storedDistribution, plannedDistribution, tc.staleExecutors)
 
 			assert.Equal(t, tc.expectedExecutorsToRewrite, executorsToRewrite)
 		})
 	}
+}
+
+func TestFindExecutorsToRewrite_ExecutorHoldingAShardOfAnotherExecutor(t *testing.T) {
+	sharedShardID := "shard-1"
+	ownerID := "exec-owner"
+	otherHolderID := "exec-other"
+
+	storedAssignedStates := map[string]store.AssignedState{
+		ownerID:       assignedStateWithShards(sharedShardID),
+		otherHolderID: assignedStateWithShards(sharedShardID, "shard-2"),
+	}
+	// Built by hand, so the test decides which executor the stored distribution gives the shared shard.
+	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		ownerID:       {sharedShardID},
+		otherHolderID: {"shard-2"},
+	})
+	plannedDistribution := storedDistribution.Clone()
+
+	executorsToRewrite := findExecutorsToRewrite(storedAssignedStates, storedDistribution, plannedDistribution, nil)
+
+	assert.Equal(t, map[string]struct{}{otherHolderID: {}}, executorsToRewrite)
 }
 
 func TestEmitExecutorMetric(t *testing.T) {

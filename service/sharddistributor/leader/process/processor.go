@@ -19,6 +19,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/planner"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -70,6 +71,7 @@ type namespaceProcessor struct {
 	wg            sync.WaitGroup
 	shardStore    store.Store
 	election      store.Election
+	planner       *planner.Planner
 }
 
 // NewProcessorFactory creates a new processor factory
@@ -101,15 +103,17 @@ func NewProcessorFactory(
 
 // CreateProcessor creates a new processor for the given namespace
 func (f *processorFactory) CreateProcessor(cfg config.Namespace, shardStore store.Store, election store.Election) Processor {
+	logger := f.logger.WithTags(tag.ComponentLeaderProcessor, tag.ShardNamespace(cfg.Name))
 	return &namespaceProcessor{
 		namespaceCfg:  cfg,
-		logger:        f.logger.WithTags(tag.ComponentLeaderProcessor, tag.ShardNamespace(cfg.Name)),
+		logger:        logger,
 		timeSource:    f.timeSource,
 		cfg:           f.cfg,
 		shardStore:    shardStore,
 		election:      election, // Store the election object
 		metricsClient: f.metricsClient,
 		sdConfig:      f.sdConfig,
+		planner:       planner.New(cfg.Name, cfg.ShardNum, f.sdConfig, f.timeSource, logger),
 	}
 }
 
@@ -158,7 +162,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 	updateChan, subscribeErr := p.shardStore.SubscribeToExecutorStatusChanges(ctx, p.namespaceCfg.Name)
 
 	// Perform an initial rebalance on startup, even without a subscription.
-	if err := p.runAssignmentRound(ctx); err != nil {
+	if err := p.rebalanceShards(ctx); err != nil {
 		p.logRebalanceError("initial rebalance failed", "initial rebalance version conflict", err)
 	}
 	// Changes that arrived during the initial rebalance are queued, so they wait for the cooldown too.
@@ -177,7 +181,9 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		// If an update comes in before the cooldown has expired,
 		// we wait until the cooldown has passed since the last rebalance before processing it.
 		// This ensures that we don't rebalance too frequently in response to a flurry of updates
-		p.timeSource.Sleep(nextRebalanceAllowedAt.Sub(p.timeSource.Now()))
+		if err := p.timeSource.SleepWithContext(ctx, nextRebalanceAllowedAt.Sub(p.timeSource.Now())); err != nil {
+			return
+		}
 		nextRebalanceAllowedAt = p.timeSource.Now().Add(p.cfg.RebalanceCooldown)
 
 		// A change left pending when the term ends would only fail against the cancelled context.
@@ -186,7 +192,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		}
 
 		p.logger.Info("Rebalancing triggered by state change")
-		if err := p.runAssignmentRound(ctx); err != nil {
+		if err := p.rebalanceShards(ctx); err != nil {
 			p.logRebalanceError("rebalance failed", "rebalance version conflict", err)
 		}
 	}
@@ -287,15 +293,12 @@ func (p *namespaceProcessor) identifyStaleShardStats(namespaceState *store.Names
 	return staleShardStats
 }
 
-// runAssignmentRound runs one round of the assign loop with its timeout, and records the round's
-// outcome and latency.
-func (p *namespaceProcessor) runAssignmentRound(ctx context.Context) (err error) {
-	fixedShardNum := p.sdConfig.FixedShardNum(p.namespaceCfg.Name)
-	namespaceCfg := config.EffectiveNamespace(p.namespaceCfg, fixedShardNum)
+// rebalanceShards is the core logic for distributing shards among active executors.
+func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
 	metricsLoopScope := p.metricsClient.Scope(
 		metrics.ShardDistributorAssignLoopScope,
-		metrics.NamespaceTag(namespaceCfg.Name),
-		metrics.NamespaceTypeTag(namespaceCfg.Type),
+		metrics.NamespaceTag(p.namespaceCfg.Name),
+		metrics.NamespaceTypeTag(p.namespaceCfg.Type),
 	)
 
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopAttempts, 1)
@@ -315,12 +318,11 @@ func (p *namespaceProcessor) runAssignmentRound(ctx context.Context) (err error)
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
 
-	return p.updateAssignment(ctx, namespaceCfg, metricsLoopScope)
+	return p.rebalanceShardsImpl(ctx, metricsLoopScope)
 }
 
-// namespaceCfg is the effective config, so its ShardNum can differ from p.namespaceCfg.
-func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg config.Namespace, metricsLoopScope metrics.Scope) error {
-	namespaceState, err := p.shardStore.GetState(ctx, namespaceCfg.Name)
+func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoopScope metrics.Scope) (err error) {
+	namespaceState, err := p.shardStore.GetState(ctx, p.namespaceCfg.Name)
 	if err != nil {
 		return fmt.Errorf("get state: %w", err)
 	}
@@ -335,28 +337,27 @@ func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg 
 	}
 
 	storedDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
-	plan, err := p.planDistribution(namespaceCfg, namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
+	plan, err := p.planner.Plan(namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
 	if err != nil {
 		return err
 	}
-	p.emitPlanMetrics(namespaceCfg.Name, namespaceState, assignableExecutors, plan, metricsLoopScope)
-	plannedDistribution := plan.distribution
+	p.emitPlanMetrics(namespaceState, assignableExecutors, plan, metricsLoopScope)
+	plannedDistribution := plan.Distribution
 
-	// Changes that do not fit in this rebalance's writes wait for the next rebalance, which plans again from
-	// what this one wrote.
-	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, plannedDistribution)
+	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, storedDistribution, plannedDistribution, staleExecutors)
 	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
-	maxWrites := p.sdConfig.MaxAssignShardsWritesPerRebalance()
-	writes := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, staleExecutors, maxChangedExecutors, maxWrites)
-	p.emitDeferredShards(writes.deferredShards, metricsLoopScope)
-	if len(writes.steps) == 0 {
+	steps, err := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, staleExecutors, maxChangedExecutors)
+	if err != nil {
+		return fmt.Errorf("split assignment into writes: %w", err)
+	}
+	if len(steps) == 0 {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
 		return nil
 	}
 
-	p.logger.Info("Applying new shard distribution.", tag.Dynamic("writes", len(writes.steps)))
+	p.logger.Info("Applying new shard distribution.", tag.Dynamic("writes", len(steps)))
 	assignmentTime := p.timeSource.Now().UTC()
-	writtenDistribution, err := p.writeAssignmentSteps(ctx, namespaceCfg.Name, namespaceState, storedDistribution, writes.steps, assignmentTime)
+	writtenDistribution, err := p.writeAssignmentSteps(ctx, namespaceState, storedDistribution, steps, assignmentTime)
 	if err != nil {
 		return err
 	}
@@ -400,13 +401,12 @@ func (p *namespaceProcessor) deleteStaleExecutors(ctx context.Context, staleExec
 }
 
 func (p *namespaceProcessor) emitPlanMetrics(
-	namespace string,
 	namespaceState *store.NamespaceState,
 	assignableExecutors map[string]struct{},
-	plan distributionPlan,
+	plan planner.Plan,
 	metricsLoopScope metrics.Scope,
 ) {
-	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.reassignedShards)))
+	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.ReassignedShards)))
 
 	drainedAssignedShards := findDrainedAssignedShards(namespaceState, assignableExecutors)
 	if len(drainedAssignedShards) > 0 {
@@ -414,22 +414,13 @@ func (p *namespaceProcessor) emitPlanMetrics(
 	}
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDroppedDrainedShards, int64(len(drainedAssignedShards)))
 
-	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, namespace, metricsLoopScope, plan.distribution, namespaceState)
-}
-
-func (p *namespaceProcessor) emitDeferredShards(deferredShards int, metricsLoopScope metrics.Scope) {
-	if deferredShards > 0 {
-		p.logger.Info("Assignment changes do not fit in this rebalance, deferring the rest to the next one",
-			tag.Dynamic("deferred-shards", deferredShards))
-	}
-	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDeferredShards, int64(deferredShards))
+	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, plan.Distribution, namespaceState)
 }
 
 // writeAssignmentSteps writes the steps in order and returns the distribution they wrote. It stops at the
 // first failed write, and the writes before it stay.
 func (p *namespaceProcessor) writeAssignmentSteps(
 	ctx context.Context,
-	namespace string,
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
 	steps []assignmentStep,
@@ -438,7 +429,7 @@ func (p *namespaceProcessor) writeAssignmentSteps(
 	writtenDistribution := storedDistribution
 	for _, step := range steps {
 		assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, step, assignmentTime)
-		err := p.shardStore.AssignShards(ctx, namespace, assignShardsRequest, p.election.Guard())
+		err := p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
 		if err != nil {
 			return nil, fmt.Errorf("assign shards: %w", err)
 		}
@@ -640,13 +631,30 @@ func findDrainedAssignedShards(namespaceState *store.NamespaceState, assignableE
 	return slices.Collect(maps.Keys(drainedAssignedShards))
 }
 
-// findExecutorsToRewrite returns the planned executors whose assigned state needs a write even when none
-// of their shards move, because it is missing or holds a shard that is not READY.
-func findExecutorsToRewrite(storedAssignedStates map[string]store.AssignedState, plannedDistribution *assignment.Distribution) map[string]struct{} {
+// findExecutorsToRewrite returns the executors whose assigned state needs a write even when none of their
+// shards move, because it is missing, holds a shard that is not READY, or holds a shard the stored
+// distribution gives to another executor.
+func findExecutorsToRewrite(
+	storedAssignedStates map[string]store.AssignedState,
+	storedDistribution *assignment.Distribution,
+	plannedDistribution *assignment.Distribution,
+	staleExecutors map[string]struct{},
+) map[string]struct{} {
 	executorsToRewrite := make(map[string]struct{})
 	for _, executorID := range plannedDistribution.Executors() {
-		assignedState, hasAssignedState := storedAssignedStates[executorID]
-		if !hasAssignedState || !allShardsReady(assignedState.AssignedShards) {
+		if _, hasAssignedState := storedAssignedStates[executorID]; !hasAssignedState {
+			executorsToRewrite[executorID] = struct{}{}
+		}
+	}
+
+	for executorID, assignedState := range storedAssignedStates {
+		// Stale executors are deleted once empty, which removes every shard they hold.
+		if _, isStale := staleExecutors[executorID]; isStale {
+			continue
+		}
+		// The stored distribution is built from these assigned states, so equal counts mean the same shards.
+		holdsShardOfAnotherExecutor := len(assignedState.AssignedShards) != storedDistribution.ShardCountOf(executorID)
+		if holdsShardOfAnotherExecutor || !allShardsReady(assignedState.AssignedShards) {
 			executorsToRewrite[executorID] = struct{}{}
 		}
 	}

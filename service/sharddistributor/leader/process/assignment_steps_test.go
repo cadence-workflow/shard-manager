@@ -19,9 +19,9 @@ func TestNextAssignmentStep(t *testing.T) {
 		staleExecutors      map[string]struct{}
 		maxChangedExecutors int
 
-		expectedWrittenShards     map[string][]string
-		expectedExecutorsToDelete []string
-		expectedDeferredShards    int
+		expectedWrittenShards       map[string][]string
+		expectedExecutorsToDelete   []string
+		expectedSkippedShardChanges int
 	}{
 		{
 			name: "changes that fit are written, new executors get an assignment and empty stale executors are deleted",
@@ -61,11 +61,11 @@ func TestNextAssignmentStep(t *testing.T) {
 				"exec-c":        {"shard-2"},
 				"exec-draining": nil,
 			},
-			expectedDeferredShards: 1,
+			expectedSkippedShardChanges: 1,
 		},
 		{
 			// The move touches two executors, so storage stays as it is.
-			name: "a move is deferred when it needs more executors than the limit",
+			name: "a move is skipped when it needs more executors than the limit",
 			storedShards: map[string][]string{
 				"exec-a": {"shard-1"},
 				"exec-b": nil,
@@ -76,8 +76,8 @@ func TestNextAssignmentStep(t *testing.T) {
 			},
 			maxChangedExecutors: 1,
 
-			expectedWrittenShards:  map[string][]string{},
-			expectedDeferredShards: 1,
+			expectedWrittenShards:       map[string][]string{},
+			expectedSkippedShardChanges: 1,
 		},
 		{
 			// The move takes the whole budget, so exec-new is not written yet.
@@ -117,7 +117,7 @@ func TestNextAssignmentStep(t *testing.T) {
 				"exec-a":     {"shard-1"},
 				"exec-stale": {"shard-2"},
 			},
-			expectedDeferredShards: 1,
+			expectedSkippedShardChanges: 1,
 		},
 		{
 			name: "a stale executor is deleted in the round that empties it",
@@ -138,8 +138,8 @@ func TestNextAssignmentStep(t *testing.T) {
 			expectedWrittenShards: map[string][]string{
 				"exec-a": {"shard-1"},
 			},
-			expectedExecutorsToDelete: []string{"exec-stale"},
-			expectedDeferredShards:    1,
+			expectedExecutorsToDelete:   []string{"exec-stale"},
+			expectedSkippedShardChanges: 1,
 		},
 	}
 
@@ -148,7 +148,7 @@ func TestNextAssignmentStep(t *testing.T) {
 			storedDistribution := assignment.DistributionFromShardsByExecutor(tc.storedShards)
 			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
 
-			step, deferredShards := nextAssignmentStep(
+			step, skippedShardChanges := nextAssignmentStep(
 				storedDistribution,
 				plannedDistribution,
 				tc.executorsToRewrite,
@@ -158,7 +158,7 @@ func TestNextAssignmentStep(t *testing.T) {
 
 			assert.Equal(t, tc.expectedWrittenShards, writtenShards(step))
 			assert.ElementsMatch(t, tc.expectedExecutorsToDelete, step.executorsToDelete)
-			assert.Equal(t, tc.expectedDeferredShards, deferredShards)
+			assert.Equal(t, tc.expectedSkippedShardChanges, skippedShardChanges)
 		})
 	}
 }
@@ -180,63 +180,35 @@ func TestSplitIntoSteps(t *testing.T) {
 	}
 	plannedDistribution := assignment.DistributionFromShardsByExecutor(plannedShards)
 	staleExecutors := map[string]struct{}{"exec-stale": {}}
-	maxChangedExecutors := 2
 
-	tests := []struct {
-		name     string
-		maxSteps int
+	t.Run("steps that each fit in one write cover the whole plan", func(t *testing.T) {
+		maxChangedExecutors := 2
 
-		expectedSteps          int
-		expectedDeferredShards int
-		expectedShards         map[string][]string
-		expectedStaleDeleted   bool
-	}{
-		{
-			// The last move empties the stale executor, which is already counted, so it is deleted in that step.
-			name:     "steps that fit within the step limit write the whole plan",
-			maxSteps: 10,
+		steps, err := splitIntoSteps(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors)
+		require.NoError(t, err)
 
-			expectedSteps:        4,
-			expectedShards:       plannedShards,
-			expectedStaleDeleted: true,
-		},
-		{
-			name:     "changes after the step limit are deferred",
-			maxSteps: 2,
+		require.Len(t, steps, 4)
+		var deletedExecutors []string
+		for _, step := range steps {
+			changedExecutors := len(step.executorsToWrite) + len(step.executorsToDelete)
+			assert.LessOrEqual(t, changedExecutors, maxChangedExecutors, "every step should fit in one write")
+			deletedExecutors = append(deletedExecutors, step.executorsToDelete...)
+		}
+		// The last move empties the stale executor, which is already counted, so it is deleted in that step.
+		assert.Equal(t, []string{"exec-stale"}, deletedExecutors)
 
-			expectedSteps:          2,
-			expectedDeferredShards: 2,
-			expectedShards: map[string][]string{
-				"exec-a":     {"shard-1"},
-				"exec-b":     {"shard-2"},
-				"exec-c":     nil,
-				"exec-d":     nil,
-				"exec-stale": {"shard-3", "shard-4"},
-			},
-		},
-	}
+		writtenDistribution := steps[len(steps)-1].distribution
+		for executorID, expectedShards := range plannedShards {
+			assert.ElementsMatch(t, expectedShards, writtenDistribution.ShardsOf(executorID), "executor %s", executorID)
+		}
+	})
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			writes := splitIntoSteps(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors, tc.maxSteps)
+	t.Run("a move that needs more executors than one write allows fails", func(t *testing.T) {
+		maxChangedExecutors := 1
 
-			require.Len(t, writes.steps, tc.expectedSteps)
-			assert.Equal(t, tc.expectedDeferredShards, writes.deferredShards)
-
-			var deletedExecutors []string
-			for _, step := range writes.steps {
-				changedExecutors := len(step.executorsToWrite) + len(step.executorsToDelete)
-				assert.LessOrEqual(t, changedExecutors, maxChangedExecutors, "every step should fit in one write")
-				deletedExecutors = append(deletedExecutors, step.executorsToDelete...)
-			}
-			assert.Equal(t, tc.expectedStaleDeleted, slices.Contains(deletedExecutors, "exec-stale"))
-
-			writtenDistribution := writes.steps[len(writes.steps)-1].distribution
-			for executorID, expectedShards := range tc.expectedShards {
-				assert.ElementsMatch(t, expectedShards, writtenDistribution.ShardsOf(executorID), "executor %s", executorID)
-			}
-		})
-	}
+		_, err := splitIntoSteps(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors)
+		assert.ErrorContains(t, err, "4 shard changes do not fit in a write of at most 1 executors")
+	})
 }
 
 // writtenShards returns the sorted shards that the step writes for each executor it writes.

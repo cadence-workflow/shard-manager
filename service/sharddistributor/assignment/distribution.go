@@ -17,6 +17,17 @@ type Distribution struct {
 	ownerByShard map[string]string
 }
 
+// DistributionReader is a Distribution that the receiver can only read. Clone returns a copy it can change.
+type DistributionReader interface {
+	Executors() []string
+	HasExecutor(executorID string) bool
+	ShardsOf(executorID string) []string
+	ShardCountOf(executorID string) int
+	AssignedShardCount() int
+	OwnerOf(shardID string) (string, bool)
+	Clone() *Distribution
+}
+
 type Move struct {
 	ShardID string
 	From    string

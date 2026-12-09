@@ -17,7 +17,7 @@ func PlanRebalance(
 	cfg config.LoadBalancingNaiveConfig,
 	namespace string,
 	state *store.NamespaceState,
-	distribution *assignment.Distribution,
+	distribution assignment.DistributionReader,
 	logger log.Logger,
 	metricsScope metrics.Scope,
 ) ([]assignment.Move, error) {

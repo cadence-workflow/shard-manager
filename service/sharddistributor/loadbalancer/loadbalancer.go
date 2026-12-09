@@ -19,13 +19,12 @@ import (
 // would still need to switch implementations dynamically based on the current
 // value of the dynamic config.
 
-// PlanRebalance returns shard moves that balance the load of the distribution. It does not change the
-// distribution.
+// PlanRebalance returns shard moves that balance the load of the distribution.
 func PlanRebalance(
 	cfg *config.Config,
 	namespace string,
 	state *store.NamespaceState,
-	distribution *assignment.Distribution,
+	distribution assignment.DistributionReader,
 	now time.Time,
 	logger log.Logger,
 	metricsScope metrics.Scope,
@@ -82,8 +81,8 @@ func PrepareShardStatistics(
 func PrepareAssignmentStatistics(
 	cfg *config.Config,
 	namespace string,
-	previousDistribution *assignment.Distribution,
-	newDistribution *assignment.Distribution,
+	previousDistribution assignment.DistributionReader,
+	newDistribution assignment.DistributionReader,
 	previousStatistics map[string]store.ShardStatistics,
 	assignmentTime time.Time,
 ) ([]store.ExecutorShardStatistics, error) {

@@ -8,7 +8,7 @@ import (
 // averageMeasuredShardLoad calculates the average smoothed load of all
 // shards in the distribution that have received at least one load report.
 func averageMeasuredShardLoad(
-	distribution *assignment.Distribution,
+	distribution assignment.DistributionReader,
 	shardStats map[string]store.ShardStatistics,
 ) float64 {
 	var sum float64

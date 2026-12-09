@@ -138,7 +138,7 @@ func TestTerminate_DoesNotWaitForRebalanceCooldown(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second):
 		t.Fatal("Terminate waited for the rebalance cooldown")
 	}
 }

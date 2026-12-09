@@ -59,9 +59,6 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 				return 2.0
 			},
 		},
-		FixedShardNum: func(namespace string) int {
-			return 0
-		},
 	}
 
 	logger, observedLogs := testlogger.NewObserved(t)
@@ -113,6 +110,36 @@ func TestRunAndTerminate(t *testing.T) {
 	cancel()
 }
 
+func TestTerminate_DoesNotWaitForRebalanceCooldown(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election)
+
+	// The channel stays open, so only the end of the term can stop the loop.
+	updateChan := make(chan int64, 1)
+	updateChan <- 1
+	mocks.store.EXPECT().SubscribeToExecutorStatusChanges(gomock.Any(), mocks.cfg.Name).Return(updateChan, nil)
+	// Only the initial rebalance runs, the pending change ends with the term.
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{}, nil).Times(1)
+
+	require.NoError(t, processor.Run(context.Background()))
+	// The pending change is waiting for the cooldown.
+	mocks.timeSource.BlockUntil(1)
+
+	// The clock is never advanced, so the cooldown never expires.
+	done := make(chan struct{})
+	go func() {
+		assert.NoError(t, processor.Terminate(context.Background()))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Terminate waited for the rebalance cooldown")
+	}
+}
+
 func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
@@ -131,38 +158,6 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 			assert.Len(t, request.ShardAssignments["exec-2"].AssignedShards, 1)
 			assert.Lenf(t, request.ShardAssignments["exec-1"].ShardHandoverStats, 0, "no handover stats should be present on initial assignment")
 			assert.Lenf(t, request.ShardAssignments["exec-2"].ShardHandoverStats, 0, "no handover stats should be present on initial assignment")
-			return nil
-		},
-	)
-
-	err := processor.rebalanceShards(context.Background())
-	require.NoError(t, err)
-}
-
-func TestRebalanceShards_FixedShardNumOverridesShardCount(t *testing.T) {
-	mocks := setupProcessorTest(t)
-	overriddenShardNum := 3
-	mocks.sdConfig.FixedShardNum = func(namespace string) int {
-		return overriddenShardNum
-	}
-	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-
-	executorID := "exec-1"
-
-	now := mocks.timeSource.Now()
-	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignmentsFor(executorID, "0", "1"),
-		},
-		Executors: map[string]store.HeartbeatState{
-			executorID: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-	}, nil)
-	mocks.election.EXPECT().Guard().Return(store.NopGuard())
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
-			assignedShards := slices.Sorted(maps.Keys(request.ShardAssignments[executorID].AssignedShards))
-			assert.Equal(t, []string{"0", "1", "2"}, assignedShards, "the executor should get the shard added by the override")
 			return nil
 		},
 	)

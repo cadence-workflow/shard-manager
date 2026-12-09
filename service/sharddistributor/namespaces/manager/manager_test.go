@@ -21,10 +21,9 @@ import (
 
 func TestNew(t *testing.T) {
 	cfg := config.ShardDistribution{Namespaces: []config.Namespace{
-		{Name: "static", Type: config.NamespaceTypeFixed, ShardNum: 1},
-		{Name: "overridden", Type: config.NamespaceTypeFixed, ShardNum: 1},
+		{Name: "a", Type: config.NamespaceTypeFixed, ShardNum: 1},
+		{Name: "b", Type: config.NamespaceTypeFixed, ShardNum: 2},
 	}}
-	fixedShardNums := map[string]int{"overridden": 8192}
 
 	mockStore := store.NewMockStore(gomock.NewController(t))
 	for _, ns := range cfg.Namespaces {
@@ -33,13 +32,8 @@ func TestNew(t *testing.T) {
 
 	lifecycle := fxtest.NewLifecycle(t)
 	m := New(Params{
-		Registry: namespaces.MustNewRegistry(cfg),
-		Store:    mockStore,
-		Config: &config.Config{
-			FixedShardNum: func(namespace string) int {
-				return fixedShardNums[namespace]
-			},
-		},
+		Registry:   namespaces.MustNewRegistry(cfg),
+		Store:      mockStore,
 		Logger:     testlogger.New(t),
 		TimeSource: clock.NewRealTimeSource(),
 		Lifecycle:  lifecycle,
@@ -54,14 +48,14 @@ func TestNew(t *testing.T) {
 		wantConfig config.Namespace
 	}{
 		{
-			name:       "static config",
-			namespace:  "static",
-			wantConfig: config.Namespace{Name: "static", Type: config.NamespaceTypeFixed, ShardNum: 1},
+			name:       "a",
+			namespace:  "a",
+			wantConfig: config.Namespace{Name: "a", Type: config.NamespaceTypeFixed, ShardNum: 1},
 		},
 		{
-			name:       "shard count overridden by dynamic config",
-			namespace:  "overridden",
-			wantConfig: config.Namespace{Name: "overridden", Type: config.NamespaceTypeFixed, ShardNum: 8192},
+			name:       "b",
+			namespace:  "b",
+			wantConfig: config.Namespace{Name: "b", Type: config.NamespaceTypeFixed, ShardNum: 2},
 		},
 		{name: "unknown", namespace: "unknown", wantErr: &types.NamespaceNotFoundError{Namespace: "unknown"}},
 	}
@@ -133,11 +127,10 @@ func TestStartStop(t *testing.T) {
 			cacheA, cacheB, cacheC := cache.NewMockShardCache(ctrl), cache.NewMockShardCache(ctrl), cache.NewMockShardCache(ctrl)
 			tt.expect(cacheA, cacheB, cacheC)
 			logger, logs := testlogger.NewObserved(t)
-			noFixedShardNum := func(string) int { return 0 }
 			m := newManager(logger, []Namespace{
-				newNamespace(config.Namespace{Name: "a"}, noFixedShardNum, cacheA),
-				newNamespace(config.Namespace{Name: "b"}, noFixedShardNum, cacheB),
-				newNamespace(config.Namespace{Name: "c"}, noFixedShardNum, cacheC),
+				newNamespace(config.Namespace{Name: "a"}, cacheA),
+				newNamespace(config.Namespace{Name: "b"}, cacheB),
+				newNamespace(config.Namespace{Name: "c"}, cacheC),
 			})
 
 			if err := m.Start(); tt.wantErr != "" {

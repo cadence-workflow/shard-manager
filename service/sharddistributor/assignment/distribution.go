@@ -11,9 +11,6 @@ import (
 // Distribution is which executor holds which shards in a namespace. A shard belongs to one executor
 // or to none. An executor can be part of the distribution without holding any shards, so that planning
 // can give it some.
-//
-// A Distribution is not safe for concurrent use. Functions that return a changed distribution work on
-// a Clone, so the distribution they were given stays as it was.
 type Distribution struct {
 	shardsByExecutor map[string]map[string]struct{}
 	// ownerByShard indexes shardsByExecutor by shard. Every method that changes one changes the other.
@@ -33,8 +30,8 @@ func NewDistribution() *Distribution {
 	}
 }
 
-// FromAssignedStates includes every executor with an assigned state, also when it holds no shards.
-func FromAssignedStates(assignedStates map[string]store.AssignedState) *Distribution {
+// DistributionFromAssignedStates includes every executor with an assigned state, also when it holds no shards.
+func DistributionFromAssignedStates(assignedStates map[string]store.AssignedState) *Distribution {
 	distribution := NewDistribution()
 	for executorID, assignedState := range assignedStates {
 		distribution.AddExecutor(executorID)
@@ -45,7 +42,7 @@ func FromAssignedStates(assignedStates map[string]store.AssignedState) *Distribu
 	return distribution
 }
 
-func FromShardsByExecutor(shardsByExecutor map[string][]string) *Distribution {
+func DistributionFromShardsByExecutor(shardsByExecutor map[string][]string) *Distribution {
 	distribution := NewDistribution()
 	for executorID, shardIDs := range shardsByExecutor {
 		distribution.AddExecutor(executorID)

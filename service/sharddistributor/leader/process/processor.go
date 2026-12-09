@@ -379,7 +379,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceC
 		p.sdConfig,
 		p.namespaceCfg.Name,
 		namespaceState,
-		assignment.FromShardsByExecutor(currentAssignments),
+		assignment.DistributionFromShardsByExecutor(currentAssignments),
 		p.timeSource.Now(),
 		p.logger,
 		metricsLoopScope,
@@ -392,7 +392,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceC
 	}
 
 	p.emitExecutorMetric(namespaceState, metricsLoopScope)
-	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, assignment.FromShardsByExecutor(currentAssignments), namespaceState)
+	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, assignment.DistributionFromShardsByExecutor(currentAssignments), namespaceState)
 
 	previousOwnersByShard := namespaceState.ShardOwners()
 	assignmentTime := p.timeSource.Now().UTC()
@@ -415,8 +415,8 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, namespaceC
 		return fmt.Errorf("assign shards: %w", err)
 	}
 
-	previousDistribution := assignment.FromAssignedStates(namespaceState.ShardAssignments)
-	newDistribution := assignment.FromAssignedStates(newAssignments)
+	previousDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
+	newDistribution := assignment.DistributionFromAssignedStates(newAssignments)
 	shardStatisticsUpdatesForAssignmentChange, prepareStatisticsErr := loadbalancer.PrepareAssignmentStatistics(
 		p.sdConfig,
 		p.namespaceCfg.Name,

@@ -1,10 +1,8 @@
 package process
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 )
@@ -19,10 +17,9 @@ type assignmentStep struct {
 // shardChange moves one shard from its current owner to its planned owner. from is empty when the shard has
 // no owner, and to is empty when no executor should own it anymore.
 type shardChange struct {
-	shardID       string
-	from          string
-	to            string
-	needsNewOwner bool
+	shardID string
+	from    string
+	to      string
 }
 
 func (c shardChange) affectedExecutors() []string {
@@ -99,8 +96,7 @@ func splitIntoSteps(
 }
 
 // nextAssignmentStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors, and the number of shard changes left for a later step. Shards that need a new owner
-// go first.
+// maxChangedExecutors, and the number of shard changes left for a later step.
 func nextAssignmentStep(
 	currentDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
@@ -109,7 +105,7 @@ func nextAssignmentStep(
 	maxChangedExecutors int,
 ) (assignmentStep, int) {
 	shardChanges := findShardChanges(currentDistribution, plannedDistribution)
-	slices.SortFunc(shardChanges, needsNewOwnerFirst)
+	prioritizedChanges := shardsWithoutOwnerFirst(shardChanges, plannedDistribution)
 
 	nextDistribution := currentDistribution.Clone()
 	budget := changedExecutorBudget{
@@ -117,7 +113,7 @@ func nextAssignmentStep(
 		maxChangedExecutors: maxChangedExecutors,
 	}
 	skippedShardChanges := 0
-	for _, change := range shardChanges {
+	for _, change := range prioritizedChanges {
 		if !budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
 			skippedShardChanges++
 			continue
@@ -156,7 +152,6 @@ func nextAssignmentStep(
 }
 
 // findShardChanges returns a change for every shard whose planned owner differs from its current owner.
-// A shard needs a new owner when it has none or its owner is not in the plan.
 func findShardChanges(currentDistribution, plannedDistribution *assignment.Distribution) []shardChange {
 	var shardChanges []shardChange
 	for _, currentOwner := range currentDistribution.Executors() {
@@ -166,10 +161,9 @@ func findShardChanges(currentDistribution, plannedDistribution *assignment.Distr
 				continue
 			}
 			change := shardChange{
-				shardID:       shardID,
-				from:          currentOwner,
-				to:            plannedOwner,
-				needsNewOwner: !plannedDistribution.HasExecutor(currentOwner),
+				shardID: shardID,
+				from:    currentOwner,
+				to:      plannedOwner,
 			}
 			shardChanges = append(shardChanges, change)
 		}
@@ -181,9 +175,8 @@ func findShardChanges(currentDistribution, plannedDistribution *assignment.Distr
 				continue
 			}
 			change := shardChange{
-				shardID:       shardID,
-				to:            plannedOwner,
-				needsNewOwner: true,
+				shardID: shardID,
+				to:      plannedOwner,
 			}
 			shardChanges = append(shardChanges, change)
 		}
@@ -191,13 +184,19 @@ func findShardChanges(currentDistribution, plannedDistribution *assignment.Distr
 	return shardChanges
 }
 
-// needsNewOwnerFirst orders the changes that need a new owner first, then by shard ID.
-func needsNewOwnerFirst(a, b shardChange) int {
-	if a.needsNewOwner != b.needsNewOwner {
-		if a.needsNewOwner {
-			return -1
+func shardsWithoutOwnerFirst(shardChanges []shardChange, plannedDistribution *assignment.Distribution) []shardChange {
+	var changesWithoutOwner, changesWithOwner []shardChange
+	for _, change := range shardChanges {
+		if hasOwnerInPlan(change, plannedDistribution) {
+			changesWithOwner = append(changesWithOwner, change)
+		} else {
+			changesWithoutOwner = append(changesWithoutOwner, change)
 		}
-		return 1
 	}
-	return cmp.Compare(a.shardID, b.shardID)
+	prioritizedChanges := append(changesWithoutOwner, changesWithOwner...)
+	return prioritizedChanges
+}
+
+func hasOwnerInPlan(change shardChange, plannedDistribution *assignment.Distribution) bool {
+	return change.from != "" && plannedDistribution.HasExecutor(change.from)
 }

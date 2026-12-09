@@ -100,26 +100,6 @@ func TestNextAssignmentStep(t *testing.T) {
 			},
 		},
 		{
-			name: "a stale executor keeps the shards that do not fit",
-			storedShards: map[string][]string{
-				"exec-a":     nil,
-				"exec-b":     nil,
-				"exec-stale": {"shard-1", "shard-2"},
-			},
-			plannedShards: map[string][]string{
-				"exec-a": {"shard-1"},
-				"exec-b": {"shard-2"},
-			},
-			staleExecutors:      map[string]struct{}{"exec-stale": {}},
-			maxChangedExecutors: 2,
-
-			expectedWrittenShards: map[string][]string{
-				"exec-a":     {"shard-1"},
-				"exec-stale": {"shard-2"},
-			},
-			expectedSkippedShardChanges: 1,
-		},
-		{
 			name: "a stale executor is deleted in the round that empties it",
 			storedShards: map[string][]string{
 				"exec-a":     nil,
@@ -161,6 +141,29 @@ func TestNextAssignmentStep(t *testing.T) {
 			assert.Equal(t, tc.expectedSkippedShardChanges, skippedShardChanges)
 		})
 	}
+}
+
+func TestNextAssignmentStep_StaleExecutorKeepsTheShardsThatDoNotFit(t *testing.T) {
+	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		"exec-a":     nil,
+		"exec-b":     nil,
+		"exec-stale": {"shard-1", "shard-2"},
+	})
+	plannedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		"exec-a": {"shard-1"},
+		"exec-b": {"shard-2"},
+	})
+	staleExecutors := map[string]struct{}{"exec-stale": {}}
+	maxChangedExecutors := 2
+
+	step, skippedShardChanges := nextAssignmentStep(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors)
+
+	// Either move fits on its own, and the one that does not stays on the stale executor.
+	assert.Equal(t, 1, skippedShardChanges)
+	assert.Empty(t, step.executorsToDelete, "the stale executor still holds a shard")
+	assert.Equal(t, 1, step.distribution.ShardCountOf("exec-stale"))
+	movedShards := step.distribution.ShardCountOf("exec-a") + step.distribution.ShardCountOf("exec-b")
+	assert.Equal(t, 1, movedShards)
 }
 
 func TestSplitIntoSteps(t *testing.T) {

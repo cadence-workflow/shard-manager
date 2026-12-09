@@ -59,9 +59,6 @@ func setupProcessorTest(t *testing.T) *testDependencies {
 				return 2.0
 			},
 		},
-		FixedShardNum: func(namespace string) int {
-			return 0
-		},
 	}
 
 	logger, observedLogs := testlogger.NewObserved(t)
@@ -113,6 +110,36 @@ func TestRunAndTerminate(t *testing.T) {
 	cancel()
 }
 
+func TestTerminate_DoesNotWaitForRebalanceCooldown(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election)
+
+	// The channel stays open, so only the end of the term can stop the loop.
+	updateChan := make(chan int64, 1)
+	updateChan <- 1
+	mocks.store.EXPECT().SubscribeToExecutorStatusChanges(gomock.Any(), mocks.cfg.Name).Return(updateChan, nil)
+	// Only the initial rebalance runs, the pending change ends with the term.
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{}, nil).Times(1)
+
+	require.NoError(t, processor.Run(context.Background()))
+	// The pending change is waiting for the cooldown.
+	mocks.timeSource.BlockUntil(1)
+
+	// The clock is never advanced, so the cooldown never expires.
+	done := make(chan struct{})
+	go func() {
+		assert.NoError(t, processor.Terminate(context.Background()))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Terminate waited for the rebalance cooldown")
+	}
+}
+
 func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
@@ -135,39 +162,7 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
-	require.NoError(t, err)
-}
-
-func TestRebalanceShards_FixedShardNumOverridesShardCount(t *testing.T) {
-	mocks := setupProcessorTest(t)
-	overriddenShardNum := 3
-	mocks.sdConfig.FixedShardNum = func(namespace string) int {
-		return overriddenShardNum
-	}
-	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-
-	executorID := "exec-1"
-
-	now := mocks.timeSource.Now()
-	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignmentsFor(executorID, "0", "1"),
-		},
-		Executors: map[string]store.HeartbeatState{
-			executorID: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-	}, nil)
-	mocks.election.EXPECT().Guard().Return(store.NopGuard())
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
-			assignedShards := slices.Sorted(maps.Keys(request.ShardAssignments[executorID].AssignedShards))
-			assert.Equal(t, []string{"0", "1", "2"}, assignedShards, "the executor should get the shard added by the override")
-			return nil
-		},
-	)
-
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -205,7 +200,7 @@ func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -269,7 +264,7 @@ func TestRebalanceShards_ClearsAssignmentOfLiveNonAssignableExecutor(t *testing.
 				},
 			)
 
-			err := processor.runAssignmentRound(context.Background())
+			err := processor.rebalanceShards(context.Background())
 			require.NoError(t, err)
 		})
 	}
@@ -312,7 +307,7 @@ func TestRebalanceShards_ExecutorStale(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -326,7 +321,7 @@ func TestRebalanceShards_NoActiveExecutors(t *testing.T) {
 	}
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -382,7 +377,7 @@ func TestRebalanceShards_EmitsDrainedHostsGauge(t *testing.T) {
 				DrainedHosts: tt.drainedHosts,
 			}, nil)
 
-			err := processor.runAssignmentRound(context.Background())
+			err := processor.rebalanceShards(context.Background())
 			require.NoError(t, err)
 
 			gauges := testScope.Snapshot().Gauges()
@@ -416,7 +411,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.runAssignmentRound(context.Background())
+		err := processor.rebalanceShards(context.Background())
 		require.NoError(t, err)
 	})
 
@@ -443,7 +438,7 @@ func TestRebalanceShards_NoActiveExecutors_WithStaleExecutors(t *testing.T) {
 				return nil
 			})
 
-		err := processor.runAssignmentRound(context.Background())
+		err := processor.rebalanceShards(context.Background())
 		require.NoError(t, err)
 	})
 }
@@ -554,7 +549,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	expectedErr := errors.New("store is down")
 
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(nil, expectedErr)
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 
@@ -564,7 +559,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 	}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(expectedErr)
-	err = processor.runAssignmentRound(context.Background())
+	err = processor.rebalanceShards(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
 }
@@ -606,7 +601,7 @@ func TestRebalanceShards_NoShardsToReassign(t *testing.T) {
 		},
 		Executors: heartbeats}, nil)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 
 	gauges := testScope.Snapshot().Gauges()
@@ -653,7 +648,7 @@ func TestRebalanceShards_DrainedShardsAreDroppedFromExecutors(t *testing.T) {
 		})
 
 	// Triggering rebalance to reassign the shards
-	require.NoError(t, processor.runAssignmentRound(context.Background()))
+	require.NoError(t, processor.rebalanceShards(context.Background()))
 
 	require.Contains(t, request.ShardAssignments, "exec-1", "exec-1 had the drained shard")
 	assigned := request.ShardAssignments["exec-1"].AssignedShards
@@ -679,7 +674,7 @@ func TestRebalanceShards_AlreadyUnassignedDrainedShardsSkipAssign(t *testing.T) 
 		}}, nil)
 
 	// shards should not move, drained shards should not be assigned back
-	require.NoError(t, processor.runAssignmentRound(context.Background()))
+	require.NoError(t, processor.rebalanceShards(context.Background()))
 	assert.NotEmpty(t, mocks.observedLogs.FilterMessage("No changes to distribution detected. Skipping rebalance.").All())
 
 }
@@ -713,7 +708,7 @@ func TestRebalanceShards_WithUnassignedShards(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -760,7 +755,7 @@ func TestRebalanceShards_AppliesNaiveLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 }
 
@@ -843,7 +838,7 @@ func TestRebalanceShards_AppliesGreedyLoadBalancingPlan(t *testing.T) {
 		},
 	)
 
-	err := processor.runAssignmentRound(context.Background())
+	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
 	entries := logs.FilterMessage("failed to record shard statistics after assignment").All()
 	require.Len(t, entries, 1)

@@ -158,7 +158,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 	updateChan, subscribeErr := p.shardStore.SubscribeToExecutorStatusChanges(ctx, p.namespaceCfg.Name)
 
 	// Perform an initial rebalance on startup, even without a subscription.
-	if err := p.runAssignmentRound(ctx); err != nil {
+	if err := p.rebalanceShards(ctx); err != nil {
 		p.logRebalanceError("initial rebalance failed", "initial rebalance version conflict", err)
 	}
 	// Changes that arrived during the initial rebalance are queued, so they wait for the cooldown too.
@@ -177,7 +177,9 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		// If an update comes in before the cooldown has expired,
 		// we wait until the cooldown has passed since the last rebalance before processing it.
 		// This ensures that we don't rebalance too frequently in response to a flurry of updates
-		p.timeSource.Sleep(nextRebalanceAllowedAt.Sub(p.timeSource.Now()))
+		if err := p.timeSource.SleepWithContext(ctx, nextRebalanceAllowedAt.Sub(p.timeSource.Now())); err != nil {
+			return
+		}
 		nextRebalanceAllowedAt = p.timeSource.Now().Add(p.cfg.RebalanceCooldown)
 
 		// A change left pending when the term ends would only fail against the cancelled context.
@@ -186,7 +188,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		}
 
 		p.logger.Info("Rebalancing triggered by state change")
-		if err := p.runAssignmentRound(ctx); err != nil {
+		if err := p.rebalanceShards(ctx); err != nil {
 			p.logRebalanceError("rebalance failed", "rebalance version conflict", err)
 		}
 	}
@@ -287,15 +289,12 @@ func (p *namespaceProcessor) identifyStaleShardStats(namespaceState *store.Names
 	return staleShardStats
 }
 
-// runAssignmentRound runs one round of the assign loop with its timeout, and records the round's
-// outcome and latency.
-func (p *namespaceProcessor) runAssignmentRound(ctx context.Context) (err error) {
-	fixedShardNum := p.sdConfig.FixedShardNum(p.namespaceCfg.Name)
-	namespaceCfg := config.EffectiveNamespace(p.namespaceCfg, fixedShardNum)
+// rebalanceShards is the core logic for distributing shards among active executors.
+func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
 	metricsLoopScope := p.metricsClient.Scope(
 		metrics.ShardDistributorAssignLoopScope,
-		metrics.NamespaceTag(namespaceCfg.Name),
-		metrics.NamespaceTypeTag(namespaceCfg.Type),
+		metrics.NamespaceTag(p.namespaceCfg.Name),
+		metrics.NamespaceTypeTag(p.namespaceCfg.Type),
 	)
 
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopAttempts, 1)
@@ -315,12 +314,11 @@ func (p *namespaceProcessor) runAssignmentRound(ctx context.Context) (err error)
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
 
-	return p.updateAssignment(ctx, namespaceCfg, metricsLoopScope)
+	return p.rebalanceShardsImpl(ctx, metricsLoopScope)
 }
 
-// namespaceCfg is the effective config, so its ShardNum can differ from p.namespaceCfg.
-func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg config.Namespace, metricsLoopScope metrics.Scope) error {
-	namespaceState, err := p.shardStore.GetState(ctx, namespaceCfg.Name)
+func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoopScope metrics.Scope) (err error) {
+	namespaceState, err := p.shardStore.GetState(ctx, p.namespaceCfg.Name)
 	if err != nil {
 		return fmt.Errorf("get state: %w", err)
 	}
@@ -335,11 +333,11 @@ func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg 
 	}
 
 	storedDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
-	plan, err := p.planDistribution(namespaceCfg, namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
+	plan, err := p.planDistribution(namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
 	if err != nil {
 		return err
 	}
-	p.emitPlanMetrics(namespaceCfg.Name, namespaceState, assignableExecutors, plan, metricsLoopScope)
+	p.emitPlanMetrics(namespaceState, assignableExecutors, plan, metricsLoopScope)
 	plannedDistribution := plan.distribution
 
 	assignmentTime := p.timeSource.Now().UTC()
@@ -351,7 +349,7 @@ func (p *namespaceProcessor) updateAssignment(ctx context.Context, namespaceCfg 
 	}
 
 	p.logger.Info("Applying new shard distribution.")
-	err = p.shardStore.AssignShards(ctx, namespaceCfg.Name, assignShardsRequest, p.election.Guard())
+	err = p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
 	if err != nil {
 		return fmt.Errorf("assign shards: %w", err)
 	}
@@ -395,7 +393,6 @@ func (p *namespaceProcessor) deleteStaleExecutors(ctx context.Context, staleExec
 }
 
 func (p *namespaceProcessor) emitPlanMetrics(
-	namespace string,
 	namespaceState *store.NamespaceState,
 	assignableExecutors map[string]struct{},
 	plan distributionPlan,
@@ -409,7 +406,7 @@ func (p *namespaceProcessor) emitPlanMetrics(
 	}
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDroppedDrainedShards, int64(len(drainedAssignedShards)))
 
-	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, namespace, metricsLoopScope, plan.distribution, namespaceState)
+	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, plan.distribution, namespaceState)
 }
 
 func (p *namespaceProcessor) buildAssignShardsRequest(

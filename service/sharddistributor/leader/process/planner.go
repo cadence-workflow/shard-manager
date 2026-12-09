@@ -9,7 +9,6 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -20,7 +19,6 @@ type distributionPlan struct {
 }
 
 func (p *namespaceProcessor) planDistribution(
-	namespaceCfg config.Namespace,
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
 	assignableExecutors map[string]struct{},
@@ -28,15 +26,15 @@ func (p *namespaceProcessor) planDistribution(
 ) (distributionPlan, error) {
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 
-	distribution := keepShardsOnAssignableExecutors(storedDistribution, namespaceCfg.ShardNum, assignableExecutors, namespaceState.DrainedShards)
-	shardsWithoutOwner := findShardsWithoutOwner(distribution, namespaceCfg.ShardNum, namespaceState.DrainedShards)
+	distribution := keepShardsOnAssignableExecutors(storedDistribution, p.namespaceCfg.ShardNum, assignableExecutors, namespaceState.DrainedShards)
+	shardsWithoutOwner := findShardsWithoutOwner(distribution, p.namespaceCfg.ShardNum, namespaceState.DrainedShards)
 	distribution = fillEmptyExecutors(distribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	distribution = reassignShards(distribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
 
 	loadBalanceMoves, err := loadbalancer.PlanRebalance(
 		p.sdConfig,
-		namespaceCfg.Name,
+		p.namespaceCfg.Name,
 		namespaceState,
 		distribution,
 		p.timeSource.Now(),

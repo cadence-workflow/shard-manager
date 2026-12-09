@@ -36,6 +36,9 @@ message AssignedStateValue {
 
 message AssignedShard {
   AssignmentStatus status = 1;
+  // Zero means the shard was given to its owner by the write that stored this value,
+  // so its epoch is the mod revision of the key.
+  int64 epoch = 2;
 }
 
 message ShardHandover {

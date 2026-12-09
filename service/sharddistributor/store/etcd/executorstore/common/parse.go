@@ -50,11 +50,10 @@ func ParseExecutorKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyValue) (map
 			}
 			execData.ReportedShards = reportedShards
 		case etcdkeys.ExecutorAssignedStateKey:
-			assignedState, err := DecodeAssignedState(kv.Value)
+			assignedState, err := decodeAssignedStateKV(kv)
 			if err != nil {
 				return nil, fmt.Errorf("parse assigned state for %s: %w", executorID, err)
 			}
-			assignedState.ModRevision = kv.ModRevision
 			execData.AssignedState = assignedState
 		case etcdkeys.ExecutorMetadataKey:
 			metadataKey := strings.TrimPrefix(string(kv.Key), etcdkeys.BuildMetadataKey(etcdPrefix, namespace, executorID, ""))
@@ -110,11 +109,10 @@ func ParseExecutorAssignmentKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyV
 
 		switch keyType {
 		case etcdkeys.ExecutorAssignedStateKey:
-			assignedState, err := DecodeAssignedState(kv.Value)
+			assignedState, err := decodeAssignedStateKV(kv)
 			if err != nil {
 				return nil, nil, fmt.Errorf("parse assigned state for %s: %w", executorID, err)
 			}
-			assignedState.ModRevision = kv.ModRevision
 			assignments[executorID] = *assignedState
 		case etcdkeys.ExecutorMetadataKey:
 			metadataKey := strings.TrimPrefix(string(kv.Key), etcdkeys.BuildMetadataKey(etcdPrefix, namespace, executorID, ""))
@@ -130,4 +128,21 @@ func ParseExecutorAssignmentKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyV
 	}
 
 	return metadata, assignments, nil
+}
+
+// decodeAssignedStateKV decodes an assigned state and sets the values that come from the etcd key.
+// A shard stored without an epoch was given to this executor by the write that stored the value,
+// so its epoch is the key's mod revision.
+func decodeAssignedStateKV(kv *mvccpb.KeyValue) (*store.AssignedState, error) {
+	assignedState, err := DecodeAssignedState(kv.Value)
+	if err != nil {
+		return nil, err
+	}
+	assignedState.ModRevision = kv.ModRevision
+	for _, assignment := range assignedState.AssignedShards {
+		if assignment != nil && assignment.Epoch == 0 {
+			assignment.Epoch = kv.ModRevision
+		}
+	}
+	return assignedState, nil
 }

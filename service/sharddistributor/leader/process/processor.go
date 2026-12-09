@@ -623,11 +623,14 @@ func (p *namespaceProcessor) buildNewAssignmentsState(
 	for executorID, shards := range currentAssignments {
 		assignedShardsMap := make(map[string]*types.ShardAssignment)
 
-		for _, shardID := range shards {
-			assignedShardsMap[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		}
-
 		oldState, existed := namespaceState.ShardAssignments[executorID]
+		for _, shardID := range shards {
+			// A shard new to this executor keeps no epoch, so the store gives it the revision of this write.
+			assignedShardsMap[shardID] = &types.ShardAssignment{
+				Status: types.AssignmentStatusREADY,
+				Epoch:  oldState.AssignedShards[shardID].GetEpoch(),
+			}
+		}
 		sameShards := existed && shardSetsEqual(oldState.AssignedShards, assignedShardsMap)
 
 		lastUpdated := now

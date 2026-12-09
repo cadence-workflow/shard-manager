@@ -349,7 +349,9 @@ func TestGetExecutorState(t *testing.T) {
 	assert.Equal(t, types.ExecutorStatusDRAINING, executorState.Heartbeat.Status)
 	assert.Equal(t, now, executorState.Heartbeat.LastHeartbeat)
 	require.NotNil(t, executorState.Assignment.AssignedShards)
-	assert.Equal(t, assignState[executorID].AssignedShards, executorState.Assignment.AssignedShards)
+	assert.Equal(t, map[string]*types.ShardAssignment{
+		"shard-1": {Status: types.AssignmentStatusREADY, Epoch: executorState.Assignment.ModRevision},
+	}, executorState.Assignment.AssignedShards)
 	assert.Empty(t, executorState.Statistics)
 
 	// 4. Test getting a non-existent executor
@@ -507,7 +509,10 @@ func TestReadsJSONAndProtobufValues(t *testing.T) {
 	for executorID := range writers {
 		t.Run(executorID, func(t *testing.T) {
 			shardID := "shard-" + executorID
-			wantAssignedShards := map[string]*types.ShardAssignment{shardID: {Status: types.AssignmentStatusREADY}}
+			assignedState := namespaceState.ShardAssignments[executorID]
+			wantAssignedShards := map[string]*types.ShardAssignment{
+				shardID: {Status: types.AssignmentStatusREADY, Epoch: assignedState.ModRevision},
+			}
 
 			heartbeat := namespaceState.Executors[executorID]
 			assert.Equal(t, types.ExecutorStatusACTIVE, heartbeat.Status)
@@ -515,7 +520,6 @@ func TestReadsJSONAndProtobufValues(t *testing.T) {
 				shardID: {Status: types.ShardStatusREADY, ShardLoad: shardLoad},
 			}, heartbeat.ReportedShards)
 
-			assignedState := namespaceState.ShardAssignments[executorID]
 			assert.Equal(t, wantAssignedShards, assignedState.AssignedShards)
 			assert.Equal(t, now, assignedState.LastUpdated)
 
@@ -603,6 +607,113 @@ func TestAssignmentRevision(t *testing.T) {
 		require.NoError(t, err, step.name)
 		assert.Equal(t, step.moves, state.AssignmentRevision > previous, step.name)
 		previous = state.AssignmentRevision
+	}
+}
+
+func TestShardEpoch(t *testing.T) {
+	tc := testhelper.SetupStoreTestCluster(t)
+	leader := createStore(t, tc)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	const shardID = "shard-1"
+	epochOf := func(s *executorStoreImpl, executorID string) int64 {
+		state, err := s.GetAssignmentState(ctx, tc.Namespace)
+		require.NoError(t, err)
+		require.Contains(t, state.ShardAssignments[executorID].AssignedShards, shardID)
+		return state.ShardAssignments[executorID].AssignedShards[shardID].Epoch
+	}
+	assign := func(s *executorStoreImpl, request store.AssignShardsRequest) {
+		require.NoError(t, s.AssignShards(ctx, tc.Namespace, request, store.NopGuard()))
+	}
+	// owns gives the shard to an executor; kept rewrites it with the epoch it already has.
+	owns := func() map[string]*types.ShardAssignment {
+		return map[string]*types.ShardAssignment{shardID: {Status: types.AssignmentStatusREADY}}
+	}
+	kept := func(epoch int64) map[string]*types.ShardAssignment {
+		return map[string]*types.ShardAssignment{shardID: {Status: types.AssignmentStatusREADY, Epoch: epoch}}
+	}
+
+	// Steps run in order against one namespace, each comparing with the previous epoch.
+	steps := []struct {
+		name  string
+		write func(previous int64) (owner string)
+		moves bool
+	}{
+		{
+			name: "first assignment",
+			write: func(int64) string {
+				assign(leader, store.AssignShardsRequest{ShardAssignments: map[string]store.AssignedState{"exec-a": {AssignedShards: owns()}}})
+				return "exec-a"
+			},
+			moves: true,
+		},
+		{
+			name: "owner rewritten with another shard",
+			write: func(previous int64) string {
+				shards := kept(previous)
+				shards["shard-2"] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
+				assign(leader, store.AssignShardsRequest{ShardAssignments: map[string]store.AssignedState{"exec-a": {AssignedShards: shards}}})
+				return "exec-a"
+			},
+			moves: false,
+		},
+		{
+			name: "handover",
+			write: func(int64) string {
+				assign(leader, store.AssignShardsRequest{ShardAssignments: map[string]store.AssignedState{
+					"exec-a": {AssignedShards: map[string]*types.ShardAssignment{}},
+					"exec-b": {AssignedShards: owns()},
+				}})
+				return "exec-b"
+			},
+			moves: true,
+		},
+		{
+			name: "return to previous owner under a new leader",
+			write: func(int64) string {
+				leader = createStore(t, tc)
+				assign(leader, store.AssignShardsRequest{ShardAssignments: map[string]store.AssignedState{
+					"exec-a": {AssignedShards: owns()},
+					"exec-b": {AssignedShards: map[string]*types.ShardAssignment{}},
+				}})
+				return "exec-a"
+			},
+			moves: true,
+		},
+		{
+			name: "owner removed",
+			write: func(int64) string {
+				assign(leader, store.AssignShardsRequest{
+					ShardAssignments:  map[string]store.AssignedState{"exec-c": {AssignedShards: owns()}},
+					ExecutorsToDelete: []string{"exec-a"},
+				})
+				return "exec-c"
+			},
+			moves: true,
+		},
+		{
+			name: "namespace reset",
+			write: func(int64) string {
+				_, err := leader.ResetNamespace(ctx, tc.Namespace)
+				require.NoError(t, err)
+				assign(leader, store.AssignShardsRequest{ShardAssignments: map[string]store.AssignedState{"exec-a": {AssignedShards: owns()}}})
+				return "exec-a"
+			},
+			moves: true,
+		},
+	}
+
+	var previous int64
+	for _, step := range steps {
+		owner := step.write(previous)
+		epoch := epochOf(leader, owner)
+		if step.moves {
+			assert.Greater(t, epoch, previous, step.name)
+		} else {
+			assert.Equal(t, previous, epoch, step.name)
+		}
+		previous = epoch
 	}
 }
 

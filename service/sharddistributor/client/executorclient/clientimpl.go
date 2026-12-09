@@ -129,30 +129,26 @@ func (e *executorImpl[SP]) Stop() {
 func (e *executorImpl[SP]) GetShardProcess(ctx context.Context, shardID string) (SP, error) {
 	e.processorsToLastUse.Store(shardID, e.timeSource.Now())
 
-	shardProcess, ok := e.managedProcessors.Load(shardID)
-	if !ok {
-		if !e.enabled() {
-			// Executor is not enabled (e.g. not yet onboarded): treat as not
-			// owned so callers fall back to their local ownership logic.
-			var zero SP
-			return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
-		}
-
-		// Do a heartbeat and check again
-		err := e.heartbeatAndUpdateAssignment(ctx, shardID)
-		if err != nil {
-			var zero SP
-			return zero, fmt.Errorf("heartbeat and assign shards: %w", err)
-		}
-
-		// Check again if the shard process is found
-		shardProcess, ok = e.managedProcessors.Load(shardID)
-		if !ok {
-			var zero SP
-			return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
-		}
+	if shardProcess, ok := e.managedProcessors.Load(shardID); ok {
+		return shardProcess.processor, nil
 	}
 
+	var zero SP
+	if !e.enabled() {
+		// Executor is not enabled (e.g. not yet onboarded): treat as not
+		// owned so callers fall back to their local ownership logic.
+		return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
+	}
+
+	// Do a heartbeat and check again
+	if err := e.heartbeatAndUpdateAssignment(ctx, shardID); err != nil {
+		return zero, fmt.Errorf("heartbeat and assign shards: %w", err)
+	}
+
+	shardProcess, ok := e.managedProcessors.Load(shardID)
+	if !ok {
+		return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
+	}
 	return shardProcess.processor, nil
 }
 

@@ -1,4 +1,4 @@
-package process
+package planner
 
 import (
 	"testing"
@@ -6,8 +6,67 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
+	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
+
+func TestPlan(t *testing.T) {
+	namespace := "test-ns"
+	shardNum := int64(4)
+
+	keptShardID := "0"
+	drainedShardID := "1"
+	staleExecutorShardIDs := []string{"2", "3"}
+
+	keptExecutorID := "exec-kept"
+	newExecutorID := "exec-new"
+	staleExecutorID := "exec-stale"
+
+	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		keptExecutorID:  {keptShardID, drainedShardID},
+		staleExecutorID: staleExecutorShardIDs,
+	})
+	assignableExecutors := map[string]struct{}{keptExecutorID: {}, newExecutorID: {}}
+	namespaceState := &store.NamespaceState{
+		AssignmentState: store.AssignmentState{
+			DrainedShards: map[string]struct{}{drainedShardID: {}},
+		},
+	}
+
+	t.Run("keeps assignable owners, drops drained shards and hands out shards without an owner", func(t *testing.T) {
+		planner := New(namespace, shardNum, naiveLoadBalancingConfig(), clock.NewMockedTimeSource(), testlogger.New(t))
+
+		plan, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
+		require.NoError(t, err)
+
+		assert.Equal(t, staleExecutorShardIDs, plan.ReassignedShards)
+
+		keptShardOwner, _ := plan.Distribution.OwnerOf(keptShardID)
+		assert.Equal(t, keptExecutorID, keptShardOwner, "a shard on an assignable executor should keep its owner")
+		_, drainedShardHasOwner := plan.Distribution.OwnerOf(drainedShardID)
+		assert.False(t, drainedShardHasOwner, "a drained shard should not be assigned")
+		assert.False(t, plan.Distribution.HasExecutor(staleExecutorID), "a stale executor should not be in the plan")
+		// Round robin hands one of the two shards without an owner to each executor, whatever the start.
+		assert.Equal(t, 2, plan.Distribution.ShardCountOf(keptExecutorID))
+		assert.Equal(t, 1, plan.Distribution.ShardCountOf(newExecutorID))
+
+		assert.ElementsMatch(t, staleExecutorShardIDs, storedDistribution.ShardsOf(staleExecutorID), "the stored distribution should not change")
+	})
+
+	t.Run("an unsupported load balancing mode fails", func(t *testing.T) {
+		sdConfig := &config.Config{
+			LoadBalancingMode: func(namespace string) string { return config.LoadBalancingModeINVALID },
+		}
+		planner := New(namespace, shardNum, sdConfig, clock.NewMockedTimeSource(), testlogger.New(t))
+
+		_, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
+		assert.ErrorContains(t, err, "load balance: unsupported load balancing mode")
+	})
+}
 
 func TestKeepShardsOnAssignableExecutors(t *testing.T) {
 	tests := []struct {
@@ -245,4 +304,14 @@ func TestMakeShards(t *testing.T) {
 	shards := makeShards(5)
 
 	assert.Equal(t, []string{"0", "1", "2", "3", "4"}, shards)
+}
+
+// naiveLoadBalancingConfig plans no moves when no executor reports a load.
+func naiveLoadBalancingConfig() *config.Config {
+	return &config.Config{
+		LoadBalancingMode: func(namespace string) string { return config.LoadBalancingModeNAIVE },
+		LoadBalancingNaive: config.LoadBalancingNaiveConfig{
+			MaxDeviation: func(namespace string) float64 { return 2.0 },
+		},
+	}
 }

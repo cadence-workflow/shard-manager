@@ -1,4 +1,4 @@
-package process
+package planner
 
 import (
 	"fmt"
@@ -7,34 +7,55 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-type distributionPlan struct {
-	distribution     *assignment.Distribution
-	reassignedShards []string
+type Plan struct {
+	Distribution     *assignment.Distribution
+	ReassignedShards []string
 }
 
-func (p *namespaceProcessor) planDistribution(
+type Planner struct {
+	namespace  string
+	shardNum   int64
+	sdConfig   *config.Config
+	timeSource clock.TimeSource
+	logger     log.Logger
+}
+
+func New(namespace string, shardNum int64, sdConfig *config.Config, timeSource clock.TimeSource, logger log.Logger) *Planner {
+	return &Planner{
+		namespace:  namespace,
+		shardNum:   shardNum,
+		sdConfig:   sdConfig,
+		timeSource: timeSource,
+		logger:     logger,
+	}
+}
+
+func (p *Planner) Plan(
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
 	assignableExecutors map[string]struct{},
 	metricsLoopScope metrics.Scope,
-) (distributionPlan, error) {
+) (Plan, error) {
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 
-	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.namespaceCfg.ShardNum, assignableExecutors, namespaceState.DrainedShards)
-	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.namespaceCfg.ShardNum, namespaceState.DrainedShards)
+	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.shardNum, assignableExecutors, namespaceState.DrainedShards)
+	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.shardNum, namespaceState.DrainedShards)
 	plannedDistribution = fillEmptyExecutors(plannedDistribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
 
 	loadBalanceMoves, err := loadbalancer.PlanRebalance(
 		p.sdConfig,
-		p.namespaceCfg.Name,
+		p.namespace,
 		namespaceState,
 		plannedDistribution,
 		p.timeSource.Now(),
@@ -42,16 +63,16 @@ func (p *namespaceProcessor) planDistribution(
 		metricsLoopScope,
 	)
 	if err != nil {
-		return distributionPlan{}, fmt.Errorf("load balance: %w", err)
+		return Plan{}, fmt.Errorf("load balance: %w", err)
 	}
 	plannedDistribution, err = applyMoves(plannedDistribution, loadBalanceMoves)
 	if err != nil {
-		return distributionPlan{}, fmt.Errorf("apply load balance moves: %w", err)
+		return Plan{}, fmt.Errorf("apply load balance moves: %w", err)
 	}
 
-	plan := distributionPlan{
-		distribution:     plannedDistribution,
-		reassignedShards: shardsWithoutOwner,
+	plan := Plan{
+		Distribution:     plannedDistribution,
+		ReassignedShards: shardsWithoutOwner,
 	}
 	return plan, nil
 }

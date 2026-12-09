@@ -19,6 +19,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/planner"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -70,6 +71,7 @@ type namespaceProcessor struct {
 	wg            sync.WaitGroup
 	shardStore    store.Store
 	election      store.Election
+	planner       *planner.Planner
 }
 
 // NewProcessorFactory creates a new processor factory
@@ -101,15 +103,17 @@ func NewProcessorFactory(
 
 // CreateProcessor creates a new processor for the given namespace
 func (f *processorFactory) CreateProcessor(cfg config.Namespace, shardStore store.Store, election store.Election) Processor {
+	logger := f.logger.WithTags(tag.ComponentLeaderProcessor, tag.ShardNamespace(cfg.Name))
 	return &namespaceProcessor{
 		namespaceCfg:  cfg,
-		logger:        f.logger.WithTags(tag.ComponentLeaderProcessor, tag.ShardNamespace(cfg.Name)),
+		logger:        logger,
 		timeSource:    f.timeSource,
 		cfg:           f.cfg,
 		shardStore:    shardStore,
 		election:      election, // Store the election object
 		metricsClient: f.metricsClient,
 		sdConfig:      f.sdConfig,
+		planner:       planner.New(cfg.Name, cfg.ShardNum, f.sdConfig, f.timeSource, logger),
 	}
 }
 
@@ -333,12 +337,12 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	}
 
 	storedDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
-	plan, err := p.planDistribution(namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
+	plan, err := p.planner.Plan(namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
 	if err != nil {
 		return err
 	}
 	p.emitPlanMetrics(namespaceState, assignableExecutors, plan, metricsLoopScope)
-	plannedDistribution := plan.distribution
+	plannedDistribution := plan.Distribution
 
 	assignmentTime := p.timeSource.Now().UTC()
 	assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, plannedDistribution, staleExecutors, assignmentTime)
@@ -395,10 +399,10 @@ func (p *namespaceProcessor) deleteStaleExecutors(ctx context.Context, staleExec
 func (p *namespaceProcessor) emitPlanMetrics(
 	namespaceState *store.NamespaceState,
 	assignableExecutors map[string]struct{},
-	plan distributionPlan,
+	plan planner.Plan,
 	metricsLoopScope metrics.Scope,
 ) {
-	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.reassignedShards)))
+	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.ReassignedShards)))
 
 	drainedAssignedShards := findDrainedAssignedShards(namespaceState, assignableExecutors)
 	if len(drainedAssignedShards) > 0 {
@@ -406,7 +410,7 @@ func (p *namespaceProcessor) emitPlanMetrics(
 	}
 	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopDroppedDrainedShards, int64(len(drainedAssignedShards)))
 
-	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, plan.distribution, namespaceState)
+	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, plan.Distribution, namespaceState)
 }
 
 func (p *namespaceProcessor) buildAssignShardsRequest(

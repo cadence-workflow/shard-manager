@@ -46,9 +46,10 @@ func (p *Planner) Plan(
 	metricsLoopScope metrics.Scope,
 ) (Plan, error) {
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
+	assignableShardIDs := withoutDrainedShards(p.shardIDs, namespaceState.DrainedShards)
 
-	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, p.shardIDs, assignableExecutors, namespaceState.DrainedShards)
-	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, p.shardIDs, namespaceState.DrainedShards)
+	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, assignableShardIDs, assignableExecutors)
+	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, assignableShardIDs)
 	plannedDistribution = fillEmptyExecutors(plannedDistribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
@@ -83,7 +84,6 @@ func keepShardsOnAssignableExecutors(
 	storedDistribution *assignment.Distribution,
 	shardIDs []string,
 	assignableExecutors map[string]struct{},
-	drainedShards map[string]struct{},
 ) *assignment.Distribution {
 	keptDistribution := assignment.NewDistribution()
 	for executorID := range assignableExecutors {
@@ -91,9 +91,6 @@ func keepShardsOnAssignableExecutors(
 	}
 
 	for _, shardID := range shardIDs {
-		if _, drained := drainedShards[shardID]; drained {
-			continue
-		}
 		owner, hasOwner := storedDistribution.OwnerOf(shardID)
 		_, ownerIsAssignable := assignableExecutors[owner]
 		if hasOwner && ownerIsAssignable {
@@ -103,12 +100,9 @@ func keepShardsOnAssignableExecutors(
 	return keptDistribution
 }
 
-func findShardsWithoutOwner(distribution *assignment.Distribution, shardIDs []string, drainedShards map[string]struct{}) []string {
+func findShardsWithoutOwner(distribution *assignment.Distribution, shardIDs []string) []string {
 	var shardsWithoutOwner []string
 	for _, shardID := range shardIDs {
-		if _, drained := drainedShards[shardID]; drained {
-			continue
-		}
 		if _, hasOwner := distribution.OwnerOf(shardID); !hasOwner {
 			shardsWithoutOwner = append(shardsWithoutOwner, shardID)
 		}
@@ -202,4 +196,14 @@ func allShardIDs(shardNum int64) []string {
 		shardIDs[i] = strconv.FormatInt(i, 10)
 	}
 	return shardIDs
+}
+
+func withoutDrainedShards(shardIDs []string, drainedShards map[string]struct{}) []string {
+	assignableShardIDs := make([]string, 0, len(shardIDs))
+	for _, shardID := range shardIDs {
+		if _, drained := drainedShards[shardID]; !drained {
+			assignableShardIDs = append(assignableShardIDs, shardID)
+		}
+	}
+	return assignableShardIDs
 }

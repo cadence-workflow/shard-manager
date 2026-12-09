@@ -1074,7 +1074,7 @@ func TestFindDrainedAssignedShards(t *testing.T) {
 	}
 }
 
-func TestFindShardsToWrite(t *testing.T) {
+func TestExecutorsToWrite(t *testing.T) {
 	invalidAssignedState := store.AssignedState{AssignedShards: map[string]*types.ShardAssignment{
 		"shard-1": {Status: types.AssignmentStatusINVALID},
 	}}
@@ -1083,44 +1083,52 @@ func TestFindShardsToWrite(t *testing.T) {
 		name                 string
 		storedAssignedStates map[string]store.AssignedState
 		plannedShards        map[string][]string
+		staleExecutors       map[string]struct{}
 
-		expectedShardsToWrite map[string][]string
+		expectedExecutorsToWrite []string
 	}{
 		{
-			name:                  "assigned state with the planned shards is not written",
-			storedAssignedStates:  map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
-			plannedShards:         map[string][]string{"exec-1": {"shard-1"}},
-			expectedShardsToWrite: map[string][]string{},
+			name:                     "assigned state with the planned shards is not written",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
+			plannedShards:            map[string][]string{"exec-1": {"shard-1"}},
+			expectedExecutorsToWrite: nil,
 		},
 		{
-			name:                  "assigned state with different shards is written",
-			storedAssignedStates:  map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
-			plannedShards:         map[string][]string{"exec-1": {"shard-1", "shard-2"}},
-			expectedShardsToWrite: map[string][]string{"exec-1": {"shard-1", "shard-2"}},
+			name:                     "assigned state with different shards is written",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
+			plannedShards:            map[string][]string{"exec-1": {"shard-1", "shard-2"}},
+			expectedExecutorsToWrite: []string{"exec-1"},
 		},
 		{
-			name:                  "assigned state with a shard that is not ready is written",
-			storedAssignedStates:  map[string]store.AssignedState{"exec-1": invalidAssignedState},
-			plannedShards:         map[string][]string{"exec-1": {"shard-1"}},
-			expectedShardsToWrite: map[string][]string{"exec-1": {"shard-1"}},
+			name:                     "assigned state with a shard that is not ready is written",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-1": invalidAssignedState},
+			plannedShards:            map[string][]string{"exec-1": {"shard-1"}},
+			expectedExecutorsToWrite: []string{"exec-1"},
 		},
 		{
-			name:                  "new executor gets an assigned state, also without shards",
-			storedAssignedStates:  map[string]store.AssignedState{},
-			plannedShards:         map[string][]string{"exec-new": {}},
-			expectedShardsToWrite: map[string][]string{"exec-new": {}},
+			name:                     "new executor gets an assigned state, also without shards",
+			storedAssignedStates:     map[string]store.AssignedState{},
+			plannedShards:            map[string][]string{"exec-new": {}},
+			expectedExecutorsToWrite: []string{"exec-new"},
 		},
 		{
-			name:                  "executor missing from the plan is emptied",
-			storedAssignedStates:  map[string]store.AssignedState{"exec-draining": assignedStateWithShards("shard-1")},
-			plannedShards:         map[string][]string{},
-			expectedShardsToWrite: map[string][]string{"exec-draining": {}},
+			name:                     "executor missing from the plan is emptied",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-draining": assignedStateWithShards("shard-1")},
+			plannedShards:            map[string][]string{},
+			expectedExecutorsToWrite: []string{"exec-draining"},
 		},
 		{
-			name:                  "already emptied assigned state is not rewritten",
-			storedAssignedStates:  map[string]store.AssignedState{"exec-draining": assignedStateWithShards()},
-			plannedShards:         map[string][]string{},
-			expectedShardsToWrite: map[string][]string{},
+			name:                     "stale executor missing from the plan is not written",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-stale": assignedStateWithShards("shard-1")},
+			plannedShards:            map[string][]string{},
+			staleExecutors:           map[string]struct{}{"exec-stale": {}},
+			expectedExecutorsToWrite: nil,
+		},
+		{
+			name:                     "already emptied assigned state is not rewritten",
+			storedAssignedStates:     map[string]store.AssignedState{"exec-draining": assignedStateWithShards()},
+			plannedShards:            map[string][]string{},
+			expectedExecutorsToWrite: nil,
 		},
 	}
 
@@ -1128,14 +1136,9 @@ func TestFindShardsToWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
 
-			shardsToWriteByExecutor := findShardsToWrite(tc.storedAssignedStates, plannedDistribution)
+			executorIDsToWrite := executorsToWrite(tc.storedAssignedStates, plannedDistribution, tc.staleExecutors)
 
-			require.Len(t, shardsToWriteByExecutor, len(tc.expectedShardsToWrite))
-			for executorID, expectedShards := range tc.expectedShardsToWrite {
-				shardsToWrite, written := shardsToWriteByExecutor[executorID]
-				assert.True(t, written, "%s should be rewritten", executorID)
-				assert.ElementsMatch(t, expectedShards, shardsToWrite)
-			}
+			assert.ElementsMatch(t, tc.expectedExecutorsToWrite, executorIDsToWrite)
 		})
 	}
 }

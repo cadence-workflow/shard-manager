@@ -419,14 +419,10 @@ func (p *namespaceProcessor) buildAssignShardsRequest(
 	staleExecutors map[string]struct{},
 	assignmentTime time.Time,
 ) store.AssignShardsRequest {
-	shardsToWriteByExecutor := findShardsToWrite(namespaceState.ShardAssignments, plannedDistribution)
-	assignedStates := make(map[string]store.AssignedState, len(shardsToWriteByExecutor))
-	for executorID, shardsToWrite := range shardsToWriteByExecutor {
-		// Stale executors are deleted, so they get no assigned state.
-		if _, isStale := staleExecutors[executorID]; isStale {
-			continue
-		}
-
+	executorIDsToWrite := executorsToWrite(namespaceState.ShardAssignments, plannedDistribution, staleExecutors)
+	assignedStates := make(map[string]store.AssignedState, len(executorIDsToWrite))
+	for _, executorID := range executorIDsToWrite {
+		shardsToWrite := plannedDistribution.ShardsOf(executorID)
 		assignedShardsMap := make(map[string]*types.ShardAssignment, len(shardsToWrite))
 		for _, shardID := range shardsToWrite {
 			assignedShardsMap[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
@@ -611,20 +607,21 @@ func findDrainedAssignedShards(namespaceState *store.NamespaceState, assignableE
 	return slices.Collect(maps.Keys(drainedAssignedShards))
 }
 
-// findShardsToWrite returns the planned shards of every executor whose stored shards do not match the plan.
-// An executor in plannedDistribution without an assigned state is new and gets one, also without shards.
-// An executor with stored shards but not in plannedDistribution gets no shards.
-func findShardsToWrite(
+// executorsToWrite returns every executor whose stored shards do not match the plan. An executor in
+// plannedDistribution without an assigned state is new and gets one, also without shards. An executor with
+// stored shards but not in plannedDistribution is emptied.
+func executorsToWrite(
 	storedAssignedStates map[string]store.AssignedState,
 	plannedDistribution *assignment.Distribution,
-) map[string][]string {
-	shardsToWriteByExecutor := make(map[string][]string)
+	staleExecutors map[string]struct{},
+) []string {
+	var executorIDsToWrite []string
 	for _, executorID := range plannedDistribution.Executors() {
 		plannedShards := plannedDistribution.ShardsOf(executorID)
 		assignedState, hasAssignedState := storedAssignedStates[executorID]
 		storedShardsMatchPlan := hasAssignedState && shardsMatchPlan(assignedState.AssignedShards, plannedShards)
 		if !storedShardsMatchPlan {
-			shardsToWriteByExecutor[executorID] = plannedShards
+			executorIDsToWrite = append(executorIDsToWrite, executorID)
 		}
 	}
 
@@ -632,14 +629,18 @@ func findShardsToWrite(
 		if plannedDistribution.HasExecutor(executorID) {
 			continue
 		}
+		// Stale executors are deleted, so they get no assigned state.
+		if _, isStale := staleExecutors[executorID]; isStale {
+			continue
+		}
 		// An already emptied assigned state needs no write. Without this the executor would be rewritten on
 		// every loop and the distribution would never settle.
 		if len(assignedState.AssignedShards) == 0 {
 			continue
 		}
-		shardsToWriteByExecutor[executorID] = []string{}
+		executorIDsToWrite = append(executorIDsToWrite, executorID)
 	}
-	return shardsToWriteByExecutor
+	return executorIDsToWrite
 }
 
 // shardsMatchPlan reports whether the stored shards are exactly the planned shards, each with status READY

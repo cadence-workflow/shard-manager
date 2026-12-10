@@ -27,11 +27,8 @@ back to a `GetShardOwner` RPC.
 
 Namespaces are the unit of configuration: a namespace has a static set of shards
 (`shardNum`), distributed across its executors. Each namespace has one leader, elected
-through etcd using a lease-backed leader key; the term ends when the lease expires. The
-leader's assignment writes (`AssignShards`, `DeleteExecutors`) are guarded on
-leadership: the guard conditions the write on the leader key's revision, so only the
-current leader's assignment changes apply. Other writes are not guarded. Executor
-heartbeats write in an unguarded transaction, and drain/undrain writes use `NopGuard`.
+through etcd using a lease-backed leader key; the term ends when the lease expires.
+Only the current leader can change assignments.
 
 The leader rebalances when its term starts and whenever executor state changes. Each
 pass drops executors that stopped heartbeating and shards/hosts that are drained,

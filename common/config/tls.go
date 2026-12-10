@@ -33,7 +33,7 @@ type (
 	}
 )
 
-// ToTLSConfig converts Cadence TLS config to crypto/tls.Config
+// ToTLSConfig converts the TLS config to crypto/tls.Config
 func (config TLS) ToTLSConfig() (*tls.Config, error) {
 	if !config.Enabled {
 		return nil, nil

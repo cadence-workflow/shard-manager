@@ -58,7 +58,7 @@ const (
 	ShardDistributor
 )
 
-// This package should hold all the metrics and tags for cadence
+// This package should hold all the metrics and tags for Shard Manager
 // Note that to better support Prometheus, metric name and tag name
 // should match the regex [a-zA-Z_][a-zA-Z0-9_]*, tag value can be any Unicode characters.
 // See more https://prometheus.io/docs/concepts/data_model/#metric-names-and-labels

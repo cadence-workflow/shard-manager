@@ -13,7 +13,7 @@ const (
 
 type (
 	// Daemon is the base interfaces implemented by
-	// background tasks within Cadence
+	// background tasks within Shard Manager
 	Daemon interface {
 		Start()
 		Stop()

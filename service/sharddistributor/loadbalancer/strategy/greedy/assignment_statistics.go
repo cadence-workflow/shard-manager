@@ -3,22 +3,23 @@ package greedy
 import (
 	"time"
 
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
 // PrepareAssignmentStatistics returns complete statistics maps for executors
 // affected by an assignment change.
 func PrepareAssignmentStatistics(
-	previousOwnersByShard map[string]string,
-	newAssignments map[string]store.AssignedState,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 	previousStatistics map[string]store.ShardStatistics,
 	now time.Time,
 ) []store.ExecutorShardStatistics {
-	executorsAffectedByAssignmentChange := findAffectedExecutors(previousOwnersByShard, newAssignments)
+	executorsAffectedByAssignmentChange := findAffectedExecutors(previousDistribution, newDistribution)
 	statisticsUpdatesForAffectedExecutors := buildStatisticsUpdates(
 		executorsAffectedByAssignmentChange,
-		previousOwnersByShard,
-		newAssignments,
+		previousDistribution,
+		newDistribution,
 		previousStatistics,
 		now,
 	)
@@ -26,13 +27,13 @@ func PrepareAssignmentStatistics(
 }
 
 func findAffectedExecutors(
-	previousOwnersByShard map[string]string,
-	newAssignments map[string]store.AssignedState,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 ) map[string]struct{} {
 	executorsAffectedByAssignmentChange := make(map[string]struct{})
-	for newOwnerID, assignedState := range newAssignments {
-		for shardID := range assignedState.AssignedShards {
-			previousOwnerID, previouslyAssigned := previousOwnersByShard[shardID]
+	for _, newOwnerID := range newDistribution.Executors() {
+		for _, shardID := range newDistribution.ShardsOf(newOwnerID) {
+			previousOwnerID, previouslyAssigned := previousDistribution.OwnerOf(shardID)
 			if previouslyAssigned && previousOwnerID == newOwnerID {
 				continue
 			}
@@ -48,17 +49,17 @@ func findAffectedExecutors(
 
 func buildStatisticsUpdates(
 	executorsAffectedByAssignmentChange map[string]struct{},
-	previousOwnersByShard map[string]string,
-	newAssignments map[string]store.AssignedState,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 	previousStatistics map[string]store.ShardStatistics,
 	now time.Time,
 ) []store.ExecutorShardStatistics {
 	updates := make([]store.ExecutorShardStatistics, 0, len(executorsAffectedByAssignmentChange))
 	for executorID := range executorsAffectedByAssignmentChange {
-		assignedState := newAssignments[executorID]
-		statisticsByShard := make(map[string]store.ShardStatistics, len(assignedState.AssignedShards))
-		for shardID := range assignedState.AssignedShards {
-			previousOwnerID, hadPreviousOwner := previousOwnersByShard[shardID]
+		newShardIDs := newDistribution.ShardsOf(executorID)
+		statisticsByShard := make(map[string]store.ShardStatistics, len(newShardIDs))
+		for _, shardID := range newShardIDs {
+			previousOwnerID, hadPreviousOwner := previousDistribution.OwnerOf(shardID)
 			shardStatistics, hasPreviousStatistics := previousStatistics[shardID]
 			sameOwner := hadPreviousOwner && previousOwnerID == executorID
 			hasStatisticsFromPreviousAssignment := hadPreviousOwner && hasPreviousStatistics

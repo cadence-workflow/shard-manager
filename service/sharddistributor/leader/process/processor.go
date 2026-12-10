@@ -19,9 +19,9 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -379,7 +379,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 		p.sdConfig,
 		p.namespaceCfg.Name,
 		namespaceState,
-		currentAssignments,
+		assignment.DistributionFromShardsByExecutor(currentAssignments),
 		p.timeSource.Now(),
 		p.logger,
 		metricsLoopScope,
@@ -392,7 +392,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	}
 
 	p.emitExecutorMetric(namespaceState, metricsLoopScope)
-	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, currentAssignments, namespaceState)
+	loadbalancer.EmitAssignmentImbalanceMetrics(p.sdConfig, p.namespaceCfg.Name, metricsLoopScope, assignment.DistributionFromShardsByExecutor(currentAssignments), namespaceState)
 
 	previousOwnersByShard := namespaceState.ShardOwners()
 	assignmentTime := p.timeSource.Now().UTC()
@@ -415,11 +415,13 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 		return fmt.Errorf("assign shards: %w", err)
 	}
 
+	previousDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
+	newDistribution := assignment.DistributionFromAssignedStates(newAssignments)
 	shardStatisticsUpdatesForAssignmentChange, prepareStatisticsErr := loadbalancer.PrepareAssignmentStatistics(
 		p.sdConfig,
 		p.namespaceCfg.Name,
-		previousOwnersByShard,
-		newAssignments,
+		previousDistribution,
+		newDistribution,
 		namespaceState.ShardStats,
 		assignmentTime,
 	)
@@ -595,7 +597,7 @@ func (*namespaceProcessor) updateAssignments(shardsToReassign []string, activeEx
 	}
 }
 
-func applyMoves(currentAssignments map[string][]string, moves []plan.Move) error {
+func applyMoves(currentAssignments map[string][]string, moves []assignment.Move) error {
 	for _, move := range moves {
 		idx := slices.Index(currentAssignments[move.From], move.ShardID)
 		if idx == -1 {

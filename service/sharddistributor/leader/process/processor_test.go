@@ -24,8 +24,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -981,7 +981,7 @@ func TestApplyMoves(t *testing.T) {
 	cases := []struct {
 		name           string
 		assignments    map[string][]string
-		moves          []plan.Move
+		moves          []assignment.Move
 		expected       map[string][]string
 		expectError    bool
 		expectedErrMsg string
@@ -992,7 +992,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1", "shard-2"},
 				"exec-b": {"shard-3"},
 			},
-			moves: []plan.Move{{ShardID: "shard-1", From: "exec-a", To: "exec-b"}},
+			moves: []assignment.Move{{ShardID: "shard-1", From: "exec-a", To: "exec-b"}},
 			expected: map[string][]string{
 				"exec-a": {"shard-2"},
 				"exec-b": {"shard-3", "shard-1"},
@@ -1004,7 +1004,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1", "shard-2"},
 				"exec-b": {"shard-3", "shard-4"},
 			},
-			moves: []plan.Move{
+			moves: []assignment.Move{
 				{ShardID: "shard-1", From: "exec-a", To: "exec-b"},
 				{ShardID: "shard-3", From: "exec-b", To: "exec-a"},
 			},
@@ -1020,7 +1020,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
 			},
-			moves: []plan.Move{},
+			moves: []assignment.Move{},
 			expected: map[string][]string{
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
@@ -1032,7 +1032,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
 			},
-			moves:          []plan.Move{{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}},
+			moves:          []assignment.Move{{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}},
 			expectError:    true,
 			expectedErrMsg: "shard shard-missing not found in source executor exec-a",
 		},

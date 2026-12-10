@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -46,31 +46,18 @@ func TestPrepareAssignmentStatistics(t *testing.T) {
 		sourceShardID:      sourceShardStatistics,
 		destinationShardID: destinationShardStatistics,
 	}
-	previousOwnersByShard := map[string]string{
-		movedShardID:            sourceExecutorID,
-		sourceShardID:           sourceExecutorID,
-		unmeasuredSourceShardID: sourceExecutorID,
-		destinationShardID:      destinationExecutorID,
-	}
-	newAssignments := map[string]store.AssignedState{
-		sourceExecutorID: {
-			AssignedShards: map[string]*types.ShardAssignment{
-				sourceShardID:           {Status: types.AssignmentStatusREADY},
-				unmeasuredSourceShardID: {Status: types.AssignmentStatusREADY},
-			},
-		},
-		destinationExecutorID: {
-			AssignedShards: map[string]*types.ShardAssignment{
-				movedShardID:       {Status: types.AssignmentStatusREADY},
-				destinationShardID: {Status: types.AssignmentStatusREADY},
-				newShardID:         {Status: types.AssignmentStatusREADY},
-			},
-		},
-	}
+	previousDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		sourceExecutorID:      {movedShardID, sourceShardID, unmeasuredSourceShardID},
+		destinationExecutorID: {destinationShardID},
+	})
+	newDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		sourceExecutorID:      {sourceShardID, unmeasuredSourceShardID},
+		destinationExecutorID: {movedShardID, destinationShardID, newShardID},
+	})
 
 	updates := PrepareAssignmentStatistics(
-		previousOwnersByShard,
-		newAssignments,
+		previousDistribution,
+		newDistribution,
 		previousStatistics,
 		now,
 	)

@@ -1,4 +1,4 @@
-package namespace
+package election
 
 import (
 	"context"
@@ -18,7 +18,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 )
 
 // mockElectorRun returns a DoAndReturn function that simulates an elector:
@@ -93,7 +92,7 @@ type lifecycleTestElectionFactory struct {
 	managerStopped chan struct{}
 }
 
-func (f *lifecycleTestElectionFactory) CreateElector(_ context.Context, _ config.Namespace) (election.Elector, error) {
+func (f *lifecycleTestElectionFactory) CreateElector(_ context.Context, _ config.Namespace) (Elector, error) {
 	return &lifecycleTestElector{
 		managerStopped: f.managerStopped,
 	}, nil
@@ -102,7 +101,7 @@ func (f *lifecycleTestElectionFactory) CreateElector(_ context.Context, _ config
 func TestNewManager(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
+	electionFactory := NewMockFactory(ctrl)
 
 	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{
@@ -126,8 +125,8 @@ func TestNewManager(t *testing.T) {
 func TestStartManager(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -144,7 +143,7 @@ func TestStartManager(t *testing.T) {
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -160,7 +159,7 @@ func TestStartManager(t *testing.T) {
 func TestStartManagerWithElectorError(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
+	electionFactory := NewMockFactory(ctrl)
 
 	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{
@@ -176,7 +175,7 @@ func TestStartManagerWithElectorError(t *testing.T) {
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -189,8 +188,8 @@ func TestStartManagerWithElectorError(t *testing.T) {
 func TestStopManager(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -207,7 +206,7 @@ func TestStopManager(t *testing.T) {
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	_ = manager.Start()
@@ -218,8 +217,8 @@ func TestStopManager(t *testing.T) {
 
 func TestStopManager_WaitsForResign(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	resigned := make(chan struct{})
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -238,7 +237,7 @@ func TestStopManager_WaitsForResign(t *testing.T) {
 		logger:          testlogger.New(t),
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 	require.NoError(t, manager.Start())
 
@@ -264,8 +263,8 @@ func TestStopManager_WaitsForResign(t *testing.T) {
 func TestDrainSignal_WaitsForResign(t *testing.T) {
 	logger, logs := testlogger.NewObserved(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	running, resigned := make(chan struct{}), make(chan struct{})
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -287,7 +286,7 @@ func TestDrainSignal_WaitsForResign(t *testing.T) {
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
 		drainObserver:   observer,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 	require.NoError(t, manager.Start())
 	defer manager.Stop()
@@ -304,17 +303,17 @@ func TestDrainSignal_WaitsForResign(t *testing.T) {
 func TestHandleNamespaceAlreadyExists(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
+	electionFactory := NewMockFactory(ctrl)
 
 	manager := &Manager{
 		cfg:             config.ShardDistribution{},
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
-	manager.namespaces["test-namespace"] = &namespaceHandler{}
+	manager.namespaces["test-namespace"] = &handler{}
 
 	err := manager.handleNamespace(config.Namespace{Name: "test-namespace"})
 	assert.ErrorContains(t, err, "namespace test-namespace already running")
@@ -323,8 +322,8 @@ func TestHandleNamespaceAlreadyExists(t *testing.T) {
 func TestRunElection_LeadershipEvents(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -341,7 +340,7 @@ func TestRunElection_LeadershipEvents(t *testing.T) {
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -359,8 +358,8 @@ func TestRunElection_LeadershipEvents(t *testing.T) {
 func TestDrainSignal_TriggersResign(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -380,7 +379,7 @@ func TestDrainSignal_TriggersResign(t *testing.T) {
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
 		drainObserver:   observer,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -401,8 +400,8 @@ func TestDrainSignal_TriggersResign(t *testing.T) {
 func TestDrainSignal_NilDrainObserver(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -419,7 +418,7 @@ func TestDrainSignal_NilDrainObserver(t *testing.T) {
 		logger:          logger,
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -433,8 +432,8 @@ func TestDrainSignal_NilDrainObserver(t *testing.T) {
 func TestDrainSignal_ManagerStopsBeforeDrain(t *testing.T) {
 	logger := testlogger.New(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
-	elector := election.NewMockElector(ctrl)
+	electionFactory := NewMockFactory(ctrl)
+	elector := NewMockElector(ctrl)
 
 	leaderCh := make(chan bool)
 	electionFactory.EXPECT().CreateElector(gomock.Any(), gomock.Any()).Return(elector, nil)
@@ -454,7 +453,7 @@ func TestDrainSignal_ManagerStopsBeforeDrain(t *testing.T) {
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
 		drainObserver:   observer,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -467,11 +466,11 @@ func TestDrainSignal_ManagerStopsBeforeDrain(t *testing.T) {
 func TestDrainThenUndrain_ResumesElection(t *testing.T) {
 	logger, logs := testlogger.NewObserved(t)
 	ctrl := gomock.NewController(t)
-	electionFactory := election.NewMockFactory(ctrl)
+	electionFactory := NewMockFactory(ctrl)
 
-	elector1 := election.NewMockElector(ctrl)
+	elector1 := NewMockElector(ctrl)
 	leaderCh1 := make(chan bool)
-	elector2 := election.NewMockElector(ctrl)
+	elector2 := NewMockElector(ctrl)
 	leaderCh2 := make(chan bool)
 
 	gomock.InOrder(
@@ -495,7 +494,7 @@ func TestDrainThenUndrain_ResumesElection(t *testing.T) {
 		metricsClient:   metrics.NewNoopMetricsClient(),
 		electionFactory: electionFactory,
 		drainObserver:   observer,
-		namespaces:      make(map[string]ElectionHandler),
+		namespaces:      make(map[string]Handler),
 	}
 
 	err := manager.Start()
@@ -537,7 +536,7 @@ func TestManagerStopsBeforeDispatcher(t *testing.T) {
 			},
 			func() log.Logger { return testlogger.New(t) },
 			func() metrics.Client { return metrics.NewNoopMetricsClient() },
-			func() election.Factory {
+			func() Factory {
 				return &lifecycleTestElectionFactory{managerStopped: managerStopped}
 			},
 			func(lifecycle fx.Lifecycle) yarpc.ClientConfig {
@@ -555,7 +554,7 @@ func TestManagerStopsBeforeDispatcher(t *testing.T) {
 				return &yarpc.Dispatcher{}
 			},
 		),
-		Module,
+		ManagerModule,
 	)
 
 	app.RequireStart().RequireStop()

@@ -10,17 +10,17 @@ back to a `GetShardOwner` RPC.
 
 ## Components
 
-- **Shard Manager service** (`service/sharddistributor`): the distributor. It has a gRPC
-  handler, one elected leader per namespace, load balancers, and the etcd-backed store.
+- **Shard Manager service** (`service/sharddistributor`): a gRPC handler, one elected
+  leader per namespace, load balancers, and the etcd-backed store.
 - **Executor client** (`service/sharddistributor/client/executorclient`) is embedded in
-  hosts that run shards. It heartbeats to the distributor, receives its assignments, and
+  hosts that run shards. It heartbeats to Shard Manager, receives its assignments, and
   starts/stops a `ShardProcessor` per assigned shard.
 - **Spectator client** (`service/sharddistributor/client/spectatorclient`) is embedded in
   hosts that only need to route. It watches assignments and answers
   `GetShardOwner(shardKey)`; it can be plugged in as a YARPC peer chooser.
 - **etcd** (`service/sharddistributor/store/etcd`) persists assignment state and backs
   leader election. Application clients never talk to etcd directly.
-- **smctl** (`cmd/smctl`) is the CLI for inspecting and operating a running distributor:
+- **smctl** (`cmd/smctl`) is the CLI for inspecting and operating a running Shard Manager:
   inspect a shard's owner, list executors, drain a host or a shard.
 
 ## How ownership is assigned
@@ -39,9 +39,8 @@ If nothing changed, the leader writes nothing.
 
 ## How executors learn their assignments
 
-The executor client heartbeats to the distributor on an interval, sending its status and
-a per-shard load report (`ShardProcessor.GetShardReport()`) for every shard it runs. The
-distributor records the heartbeat and returns the executor's current assignments. The
+The executor client heartbeats to Shard Manager on an interval, sending its status and
+a per-shard load report (`ShardProcessor.GetShardReport()`) for every shard it runs. Shard Manager records the heartbeat and returns the executor's current assignments. The
 client starts a `ShardProcessor` for each newly `READY` shard and stops processors for
 shards that are no longer assigned. A drain signal stops the processors and sends a
 draining heartbeat; shutdown does the same.

@@ -2,301 +2,320 @@ package backoff
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
+
+	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/types"
 )
 
-type (
-	RetrySuite struct {
-		*require.Assertions // override suite.Suite.Assertions with require.Assertions; this means that s.NotNil(nil) will stop the test, not merely log an error
-		suite.Suite
-	}
+type someError struct{}
 
-	someError struct{}
-)
-
-func TestRetrySuite(t *testing.T) {
-	suite.Run(t, new(RetrySuite))
+func (e *someError) Error() string {
+	return "Some Error"
 }
 
-func (s *RetrySuite) SetupTest() {
-	s.Assertions = require.New(s.T()) // Have to define our overridden assertions in the test setup. If we did it earlier, s.T() will return nil
-}
-
-func (s *RetrySuite) TestRetrySuccess() {
-	i := 0
-	op := func(ctx context.Context) error {
-		i++
-
-		if i == 5 {
-			return nil
-		}
-
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	policy.SetMaximumAttempts(10)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-	)
-
-	err := throttleRetry.Do(context.Background(), op)
-	s.NoError(err)
-	s.Equal(5, i)
-}
-
-func (s *RetrySuite) TestRetryFailed() {
-	i := 0
-	op := func(ctx context.Context) error {
-		i++
-
-		if i == 7 {
-			return nil
-		}
-
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	policy.SetMaximumAttempts(5)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-	)
-
-	err := throttleRetry.Do(context.Background(), op)
-	s.Error(err)
-}
-
-func (s *RetrySuite) TestRetryFailedReturnPreviousError() {
-	i := 0
-
-	the5thError := fmt.Errorf("this is the error of the 5th attempt(4th retry attempt)")
-	op := func(ctx context.Context) error {
-		i++
-		if i == 5 {
-			return the5thError
-		}
-		if i == 7 {
-			return nil
-		}
-
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	// Note that this is retry attempts(maybe it should be renamed to SetMaximumRetryAttempts),
-	// so the total attempts is 5+1=6
-	policy.SetMaximumAttempts(5)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-	)
-
-	err := throttleRetry.Do(context.Background(), op)
-	s.Error(err)
-	s.Equal(6, i)
-	s.Equal(the5thError, err)
-}
-
-func (s *RetrySuite) TestIsRetryableSuccess() {
-	i := 0
-	op := func(ctx context.Context) error {
-		i++
-
-		if i == 5 {
-			return nil
-		}
-
-		return &someError{}
-	}
-
-	isRetryable := func(err error) bool {
-		if _, ok := err.(*someError); ok {
-			return true
-		}
-
-		return false
-	}
-
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	policy.SetMaximumAttempts(10)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(isRetryable),
-	)
-
-	err := throttleRetry.Do(context.Background(), op)
-	s.NoError(err, "Retry count: %v", i)
-	s.Equal(5, i)
-}
-
-func (s *RetrySuite) TestIsRetryableFailure() {
-	i := 0
-	op := func(ctx context.Context) error {
-		i++
-
-		if i == 5 {
-			return nil
-		}
-
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	policy.SetMaximumAttempts(10)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(IgnoreErrors([]error{&someError{}})),
-	)
-
-	err := throttleRetry.Do(context.Background(), op)
-	s.Error(err)
-	s.Equal(1, i)
-}
-
-func (s *RetrySuite) TestRetryExpired() {
-	i := 0
-	op := func(ctx context.Context) error {
-		i++
-		time.Sleep(time.Second)
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(10 * time.Millisecond)
-	policy.SetExpirationInterval(NoInterval)
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-	)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	err := throttleRetry.Do(ctx, op)
-	s.Error(err)
-	s.Equal(&someError{}, err)
-	s.Equal(1, i)
-}
-
-func (s *RetrySuite) TestRetryExpiredReturnPreviousError() {
-	i := 0
-	prevErr := fmt.Errorf("previousError")
-	op := func(ctx context.Context) error {
-		i++
-		if i == 1 {
-			return prevErr
-		}
-		time.Sleep(time.Second)
-		return &someError{}
-	}
-
-	policy := NewExponentialRetryPolicy(10 * time.Millisecond)
-	policy.SetExpirationInterval(NoInterval)
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-	)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	err := throttleRetry.Do(ctx, op)
-	s.Error(err)
-	s.Equal(prevErr, err)
-	s.Equal(2, i)
-}
-
-func (s *RetrySuite) TestRetryThrottled() {
-	i := 0
-	throttleErr := fmt.Errorf("throttled")
-	op := func(ctx context.Context) error {
-		i++
-		if i == 1 {
-			return throttleErr
-		}
-		return nil
-	}
-
+func newFastRetryPolicy(maxAttempts int) *ExponentialRetryPolicy {
 	policy := NewExponentialRetryPolicy(time.Millisecond)
-	policy.SetExpirationInterval(NoInterval)
-	throttlePolicy := NewExponentialRetryPolicy(time.Second)
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
-		WithThrottlePolicy(throttlePolicy),
-		WithThrottleError(func(e error) bool { return e == throttleErr }),
-	)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	err := throttleRetry.Do(ctx, op)
-	s.Error(err)
-	s.Equal(throttleErr, err)
-	s.Equal(1, i) // Because retry expires before next retry
+	policy.SetMaximumInterval(5 * time.Millisecond)
+	policy.SetMaximumAttempts(maxAttempts)
+	return policy
 }
 
-func (s *RetrySuite) TestConcurrentRetrier() {
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(10 * time.Millisecond)
-	policy.SetMaximumAttempts(4)
+func TestThrottleRetryDo(t *testing.T) {
+	errFifthAttempt := errors.New("fifth attempt error")
+	errFatal := errors.New("non-retryable error")
 
-	// Basic checks
-	retrier := NewConcurrentRetrier(policy)
-	retrier.Failed()
-	s.Equal(int64(1), retrier.failureCount)
-	retrier.Succeeded()
-	s.Equal(int64(0), retrier.failureCount)
-	sleepDuration := retrier.throttleInternal()
-	s.Equal(done, sleepDuration)
-
-	// Multiple count check.
-	retrier.Failed()
-	retrier.Failed()
-	s.Equal(int64(2), retrier.failureCount)
-	// Verify valid sleep times.
-	ch := make(chan time.Duration, 3)
-	go func() {
-		for i := 0; i < 3; i++ {
-			ch <- retrier.throttleInternal()
-		}
-	}()
-	for i := 0; i < 3; i++ {
-		val := <-ch
-		fmt.Printf("Duration: %d\n", val)
-		s.True(val > 0)
+	tests := []struct {
+		name          string
+		maxAttempts   int
+		isRetryable   IsRetryable
+		op            func(attempt int) error
+		wantErr       error
+		wantAnyErr    bool
+		wantCallCount int
+	}{
+		{
+			name:        "succeeds after retries",
+			maxAttempts: 10,
+			isRetryable: func(error) bool { return true },
+			op: func(attempt int) error {
+				if attempt == 5 {
+					return nil
+				}
+				return &someError{}
+			},
+			wantCallCount: 5,
+		},
+		{
+			name:        "fails after exhausting max attempts",
+			maxAttempts: 5,
+			isRetryable: func(error) bool { return true },
+			op: func(attempt int) error {
+				if attempt == 7 {
+					return nil
+				}
+				return &someError{}
+			},
+			wantAnyErr:    true,
+			wantCallCount: 6,
+		},
+		{
+			name:        "returns previous error when attempts exhausted",
+			maxAttempts: 5,
+			isRetryable: func(error) bool { return true },
+			op: func(attempt int) error {
+				if attempt == 5 {
+					return errFifthAttempt
+				}
+				return &someError{}
+			},
+			wantErr:       errFifthAttempt,
+			wantCallCount: 6,
+		},
+		{
+			name:        "retries matching error predicate until success",
+			maxAttempts: 10,
+			isRetryable: func(err error) bool {
+				_, ok := err.(*someError)
+				return ok
+			},
+			op: func(attempt int) error {
+				if attempt == 5 {
+					return nil
+				}
+				return &someError{}
+			},
+			wantCallCount: 5,
+		},
+		{
+			name:        "stops immediately on excluded error via IgnoreErrors",
+			maxAttempts: 10,
+			isRetryable: nil,
+			op: func(int) error {
+				return errFatal
+			},
+			wantErr:       errFatal,
+			wantCallCount: 1,
+		},
+		{
+			name:        "returns previous error when subsequent attempt is non-retryable",
+			maxAttempts: 10,
+			isRetryable: func(err error) bool {
+				_, ok := err.(*someError)
+				return ok
+			},
+			op: func(attempt int) error {
+				if attempt == 2 {
+					return errFatal
+				}
+				return &someError{}
+			},
+			wantErr:       &someError{},
+			wantCallCount: 2,
+		},
+		{
+			name:        "default options do not retry errors",
+			maxAttempts: 10,
+			isRetryable: nil,
+			op: func(int) error {
+				return &someError{}
+			},
+			wantErr:       &someError{},
+			wantCallCount: 1,
+		},
 	}
-	retrier.Succeeded()
-	s.Equal(int64(0), retrier.failureCount)
-	// Verify we don't have any sleep times.
-	go func() {
-		for i := 0; i < 3; i++ {
-			ch <- retrier.throttleInternal()
-		}
-	}()
-	for i := 0; i < 3; i++ {
-		val := <-ch
-		fmt.Printf("Duration: %d\n", val)
-		s.Equal(done, val)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := []ThrottleRetryOption{
+				WithRetryPolicy(newFastRetryPolicy(tt.maxAttempts)),
+			}
+			if tt.isRetryable != nil {
+				opts = append(opts, WithRetryableError(tt.isRetryable))
+			} else if tt.wantErr == errFatal {
+				opts = append(opts, WithRetryableError(IgnoreErrors([]error{errFatal})))
+			}
+
+			tr := NewThrottleRetry(opts...)
+			calls := 0
+			err := tr.Do(context.Background(), func(context.Context) error {
+				calls++
+				return tt.op(calls)
+			})
+
+			assert.Equal(t, tt.wantCallCount, calls)
+			switch {
+			case tt.wantErr != nil:
+				require.Error(t, err)
+				assert.Equal(t, tt.wantErr, err)
+			case tt.wantAnyErr:
+				require.Error(t, err)
+			default:
+				require.NoError(t, err)
+			}
+		})
 	}
 }
 
-func (s *RetrySuite) TestRetryCountInContext() {
-	retryCounts := make([]int, 0)
+func TestThrottleRetryContextExpired(t *testing.T) {
+	errFirst := errors.New("first error")
+
+	tests := []struct {
+		name          string
+		cancelAttempt int
+		firstErr      error
+		wantErr       error
+		wantCalls     int
+	}{
+		{
+			name:          "expired on first retry returns first error",
+			cancelAttempt: 1,
+			firstErr:      &someError{},
+			wantErr:       &someError{},
+			wantCalls:     1,
+		},
+		{
+			name:          "expired on second retry returns previous error",
+			cancelAttempt: 2,
+			firstErr:      errFirst,
+			wantErr:       errFirst,
+			wantCalls:     2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			timeSource := clock.NewMockedTimeSource()
+			policy := NewExponentialRetryPolicy(10 * time.Millisecond)
+			policy.SetExpirationInterval(NoInterval)
+
+			tr := NewThrottleRetry(
+				WithRetryPolicy(policy),
+				WithRetryableError(func(error) bool { return true }),
+				WithClock(timeSource),
+			)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			errCh := make(chan error, 1)
+			calls := 0
+			go func() {
+				errCh <- tr.Do(ctx, func(context.Context) error {
+					calls++
+					if calls == tt.cancelAttempt {
+						cancel()
+					}
+					if calls == 1 {
+						return tt.firstErr
+					}
+					return &someError{}
+				})
+			}()
+
+			for attempt := 1; attempt < tt.cancelAttempt; attempt++ {
+				timeSource.BlockUntil(1)
+				timeSource.Advance(10 * time.Millisecond)
+			}
+
+			err := <-errCh
+			require.Error(t, err)
+			assert.Equal(t, tt.wantErr, err)
+			assert.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}
+
+func TestThrottleRetryThrottled(t *testing.T) {
+	t.Run("custom throttle error uses throttle policy backoff", func(t *testing.T) {
+		timeSource := clock.NewMockedTimeSource()
+		throttleErr := errors.New("throttled")
+
+		policy := NewExponentialRetryPolicy(time.Millisecond)
+		policy.SetExpirationInterval(NoInterval)
+		throttlePolicy := NewExponentialRetryPolicy(time.Second)
+
+		tr := NewThrottleRetry(
+			WithRetryPolicy(policy),
+			WithRetryableError(func(error) bool { return true }),
+			WithThrottlePolicy(throttlePolicy),
+			WithThrottleError(func(err error) bool { return errors.Is(err, throttleErr) }),
+			WithClock(timeSource),
+		)
+
+		ctx, cancel := timeSource.ContextWithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+
+		calls := 0
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- tr.Do(ctx, func(context.Context) error {
+				calls++
+				if calls == 1 {
+					return throttleErr
+				}
+				return nil
+			})
+		}()
+
+		// Wait for both ContextWithTimeout and tr.clock.After(throttleBackOff) waiters.
+		// Throttle backoff is jittered in [800ms, 1s), so advancing 500ms expires ctx first.
+		timeSource.BlockUntil(2)
+		timeSource.Advance(500 * time.Millisecond)
+
+		err := <-errCh
+		require.Error(t, err)
+		assert.Equal(t, throttleErr, err)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("default throttle detector matches ServiceBusyError", func(t *testing.T) {
+		timeSource := clock.NewMockedTimeSource()
+		busyErr := &types.ServiceBusyError{Message: "busy"}
+
+		policy := NewExponentialRetryPolicy(time.Millisecond)
+		policy.SetExpirationInterval(NoInterval)
+
+		tr := NewThrottleRetry(
+			WithRetryPolicy(policy),
+			WithRetryableError(func(error) bool { return true }),
+			WithClock(timeSource),
+		)
+
+		calls := 0
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- tr.Do(context.Background(), func(context.Context) error {
+				calls++
+				if calls == 1 {
+					return busyErr
+				}
+				return nil
+			})
+		}()
+
+		timeSource.BlockUntil(1)
+		// Default throttle initial interval is 1s (jittered >= 800ms), so 100ms is not enough.
+		timeSource.Advance(100 * time.Millisecond)
+		select {
+		case err := <-errCh:
+			t.Fatalf("expected throttle backoff to still be waiting, got %v", err)
+		default:
+		}
+
+		timeSource.Advance(time.Second)
+		require.NoError(t, <-errCh)
+		assert.Equal(t, 2, calls)
+	})
+}
+
+func TestThrottleRetryCountInContext(t *testing.T) {
+	var retryCounts []int
 	op := func(ctx context.Context) error {
 		retryCount := ctx.Value(retryCountKey).(int)
 		retryCounts = append(retryCounts, retryCount)
@@ -306,20 +325,52 @@ func (s *RetrySuite) TestRetryCountInContext() {
 		return &someError{}
 	}
 
-	policy := NewExponentialRetryPolicy(1 * time.Millisecond)
-	policy.SetMaximumInterval(5 * time.Millisecond)
-	policy.SetMaximumAttempts(10)
-
-	throttleRetry := NewThrottleRetry(
-		WithRetryPolicy(policy),
-		WithRetryableError(func(_ error) bool { return true }),
+	tr := NewThrottleRetry(
+		WithRetryPolicy(newFastRetryPolicy(10)),
+		WithRetryableError(func(error) bool { return true }),
 	)
 
-	err := throttleRetry.Do(context.Background(), op)
-	s.NoError(err)
-	s.Equal([]int{0, 1, 2}, retryCounts)
+	err := tr.Do(context.Background(), op)
+	require.NoError(t, err)
+	assert.Equal(t, []int{0, 1, 2}, retryCounts)
 }
 
-func (e *someError) Error() string {
-	return "Some Error"
+func TestConcurrentRetrier(t *testing.T) {
+	policy := NewExponentialRetryPolicy(time.Millisecond)
+	policy.SetMaximumInterval(10 * time.Millisecond)
+	policy.SetMaximumAttempts(4)
+
+	retrier := NewConcurrentRetrier(policy)
+	retrier.Failed()
+	assert.Equal(t, int64(1), retrier.failureCount)
+
+	retrier.Succeeded()
+	assert.Equal(t, int64(0), retrier.failureCount)
+	assert.Equal(t, done, retrier.throttleInternal())
+
+	retrier.Failed()
+	retrier.Failed()
+	assert.Equal(t, int64(2), retrier.failureCount)
+
+	ch := make(chan time.Duration, 3)
+	go func() {
+		for i := 0; i < 3; i++ {
+			ch <- retrier.throttleInternal()
+		}
+	}()
+	for i := 0; i < 3; i++ {
+		require.Greater(t, <-ch, time.Duration(0))
+	}
+
+	retrier.Succeeded()
+	assert.Equal(t, int64(0), retrier.failureCount)
+
+	go func() {
+		for i := 0; i < 3; i++ {
+			ch <- retrier.throttleInternal()
+		}
+	}()
+	for i := 0; i < 3; i++ {
+		require.Equal(t, done, <-ch)
+	}
 }

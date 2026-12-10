@@ -3,8 +3,8 @@ package config
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 	"github.com/uber-go/tally"
 	"github.com/uber-go/tally/m3"
 	"github.com/uber-go/tally/prometheus"
@@ -13,57 +13,65 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 )
 
-type MetricsSuite struct {
-	*require.Assertions
-	suite.Suite
-}
+func TestMetricsNewScope(t *testing.T) {
+	noopTaggedScope := tally.NoopScope.Tagged(map[string]string{metrics.CadenceServiceTagName: "test"})
 
-func TestMetricsSuite(t *testing.T) {
-	suite.Run(t, new(MetricsSuite))
-}
-
-func (s *MetricsSuite) SetupTest() {
-	s.Assertions = require.New(s.T())
-}
-
-func (s *MetricsSuite) TestStatsd() {
-	statsd := &Statsd{
-		HostPort: "127.0.0.1:8125",
-		Prefix:   "testStatsd",
+	tests := []struct {
+		name      string
+		cfg       Metrics
+		wantEqual tally.Scope
+	}{
+		{
+			name: "statsd",
+			cfg: Metrics{
+				Statsd: &Statsd{
+					HostPort: "127.0.0.1:8125",
+					Prefix:   "testStatsd",
+				},
+			},
+		},
+		{
+			name: "statsd without hostPort falls back to noop",
+			cfg: Metrics{
+				Statsd: &Statsd{},
+			},
+			wantEqual: noopTaggedScope,
+		},
+		{
+			name: "m3",
+			cfg: Metrics{
+				M3: &m3.Configuration{
+					HostPort: "127.0.0.1:8125",
+					Service:  "testM3",
+					Env:      "devel",
+				},
+			},
+		},
+		{
+			name: "prometheus",
+			cfg: Metrics{
+				Prometheus: &prometheus.Configuration{
+					OnError:       "panic",
+					TimerType:     "histogram",
+					ListenAddress: "127.0.0.1:0",
+				},
+			},
+		},
+		{
+			name:      "noop when unconfigured",
+			cfg:       Metrics{},
+			wantEqual: noopTaggedScope,
+		},
 	}
 
-	config := new(Metrics)
-	config.Statsd = statsd
-	scope := config.NewScope(testlogger.New(s.T()), "test")
-	s.NotNil(scope)
-}
-
-func (s *MetricsSuite) TestM3() {
-	m3 := &m3.Configuration{
-		HostPort: "127.0.0.1:8125",
-		Service:  "testM3",
-		Env:      "devel",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := tt.cfg
+			scope := cfg.NewScope(testlogger.New(t), "test")
+			require.NotNil(t, scope)
+			if tt.wantEqual != nil {
+				assert.Equal(t, tt.wantEqual, scope)
+			}
+		})
 	}
-	config := new(Metrics)
-	config.M3 = m3
-	scope := config.NewScope(testlogger.New(s.T()), "test")
-	s.NotNil(scope)
-}
-
-func (s *MetricsSuite) TestPrometheus() {
-	prom := &prometheus.Configuration{
-		OnError:       "panic",
-		TimerType:     "histogram",
-		ListenAddress: "127.0.0.1:0",
-	}
-	config := new(Metrics)
-	config.Prometheus = prom
-	scope := config.NewScope(testlogger.New(s.T()), "test")
-	s.NotNil(scope)
-}
-
-func (s *MetricsSuite) TestNoop() {
-	config := &Metrics{}
-	scope := config.NewScope(testlogger.New(s.T()), "test")
-	s.Equal(tally.NoopScope.Tagged(map[string]string{metrics.CadenceServiceTagName: "test"}), scope)
 }

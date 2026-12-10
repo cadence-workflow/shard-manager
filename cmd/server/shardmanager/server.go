@@ -49,28 +49,28 @@ func BuildCLI(releaseVersion string, gitRevision string) *cli.Command {
 			Aliases: []string{"r"},
 			Value:   ".",
 			Usage:   "root directory of execution environment",
-			Sources: cli.EnvVars(config.EnvKeyRoot, config.LegacyEnvKeyRoot),
+			Sources: cli.EnvVars(config.EnvKeyRoot),
 		},
 		&cli.StringFlag{
 			Name:    "config",
 			Aliases: []string{"c"},
 			Value:   "config",
 			Usage:   "config dir is a path relative to root, or an absolute path",
-			Sources: cli.EnvVars(config.EnvKeyConfigDir, config.LegacyEnvKeyConfigDir),
+			Sources: cli.EnvVars(config.EnvKeyConfigDir),
 		},
 		&cli.StringFlag{
 			Name:    "env",
 			Aliases: []string{"e"},
 			Value:   "development",
 			Usage:   "runtime environment",
-			Sources: cli.EnvVars(config.EnvKeyEnvironment, config.LegacyEnvKeyEnvironment),
+			Sources: cli.EnvVars(config.EnvKeyEnvironment),
 		},
 		&cli.StringFlag{
 			Name:    "zone",
 			Aliases: []string{"az"},
 			Value:   "",
 			Usage:   "availability zone",
-			Sources: cli.EnvVars(config.EnvKeyAvailabilityZone, config.LegacyEnvKeyAvailabilityZone),
+			Sources: cli.EnvVars(config.EnvKeyAvailabilityZone),
 		},
 	}
 

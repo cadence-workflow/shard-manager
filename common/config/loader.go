@@ -20,20 +20,6 @@ const (
 	EnvKeyAvailabilityZone = "SHARD_MANAGER_AVAILABILITY_ZONE"
 )
 
-// Legacy environment variable keys inherited from Cadence. They are read
-// only when the matching SHARD_MANAGER_* key is unset.
-const (
-	// Deprecated: use EnvKeyRoot.
-	LegacyEnvKeyRoot = "CADENCE_ROOT"
-	// Deprecated: use EnvKeyConfigDir.
-	LegacyEnvKeyConfigDir = "CADENCE_CONFIG_DIR"
-	// Deprecated: use EnvKeyEnvironment.
-	LegacyEnvKeyEnvironment = "CADENCE_ENVIRONMENT"
-	// Deprecated: use EnvKeyAvailabilityZone. The misspelling is the
-	// historical name.
-	LegacyEnvKeyAvailabilityZone = "CADENCE_AVAILABILTY_ZONE"
-)
-
 const (
 	baseFile         = "base.yaml"
 	envDevelopment   = "development"

@@ -25,26 +25,11 @@ func TestBuildCLIEnvVars(t *testing.T) {
 			env:  map[string]string{config.EnvKeyEnvironment: "prod"},
 			want: "prod",
 		},
-		{
-			name: "legacy key",
-			env:  map[string]string{config.LegacyEnvKeyEnvironment: "staging"},
-			want: "staging",
-		},
-		{
-			name: "shard manager key wins over legacy key",
-			env: map[string]string{
-				config.EnvKeyEnvironment:       "prod",
-				config.LegacyEnvKeyEnvironment: "staging",
-			},
-			want: "prod",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, k := range []string{config.EnvKeyEnvironment, config.LegacyEnvKeyEnvironment} {
-				t.Setenv(k, "") // restores the original value after the test
-				os.Unsetenv(k)
-			}
+			t.Setenv(config.EnvKeyEnvironment, "") // restores the original value after the test
+			os.Unsetenv(config.EnvKeyEnvironment)
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}

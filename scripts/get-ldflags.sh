@@ -17,9 +17,7 @@ GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 BUILD_DATE=$(date '+%F-%T') # outputs something in this format 2017-08-21-18:58:45
 BUILD_TS_UNIX=$(date '+%s') # second since epoch
 BASE_PACKAGE=github.com/cadence-workflow/shard-manager/common/metrics
-# CADENCE_RELEASE_VERSION is the legacy name, read only when
-# SHARD_MANAGER_RELEASE_VERSION is unset.
-RELEASE_VERSION=${SHARD_MANAGER_RELEASE_VERSION:-${CADENCE_RELEASE_VERSION}}
+RELEASE_VERSION=${SHARD_MANAGER_RELEASE_VERSION}
 if [ -z "${RELEASE_VERSION}" ]; then
   # If no release version is passed, then use the most recent tag.
   RELEASE_VERSION=$(git describe --tags --abbrev=0 --dirty 2>/dev/null || echo unknown)

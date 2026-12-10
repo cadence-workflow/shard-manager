@@ -37,16 +37,16 @@ const (
 	reconcileJitterCoeff = 0.2
 )
 
-type namespaceSnapshot struct {
+type cachedNamespaceState struct {
 	shardToExecutor  map[string]*store.ShardOwner   // shardID -> shardOwner
 	executorToShards map[*store.ShardOwner][]string // executor -> shardIDs
 	drainedShards    map[string]struct{}            // set of shard IDs marked drained
-	lastRevision     int64                          // etcd store revision of the last applied snapshot
-	assignmentRev    int64                          // assignment revision of the last applied snapshot
+	lastRevision     int64                          // etcd store revision of the last applied state
+	assignmentRev    int64                          // assignment revision of the last applied state
 }
 
-func newNamespaceSnapshot() namespaceSnapshot {
-	return namespaceSnapshot{
+func newCachedNamespaceState() cachedNamespaceState {
+	return cachedNamespaceState{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
 		drainedShards:    make(map[string]struct{}),
@@ -55,7 +55,7 @@ func newNamespaceSnapshot() namespaceSnapshot {
 
 type shardCache struct {
 	sync.RWMutex
-	snapshot      namespaceSnapshot
+	state         cachedNamespaceState
 	namespace     string
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
@@ -85,7 +85,7 @@ func NewShardCache(namespace string, executorStore store.Store, logger log.Logge
 
 func newShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) *shardCache {
 	return &shardCache{
-		snapshot:       newNamespaceSnapshot(),
+		state:          newCachedNamespaceState(),
 		namespace:      namespace,
 		logger:         logger.WithTags(tag.ShardNamespace(namespace)),
 		executorStore:  executorStore,
@@ -152,13 +152,13 @@ func (c *shardCache) IsShardDrained(ctx context.Context, shardID string) (bool, 
 }
 
 // lookupDrained reports whether the shard is drained, and whether the cache holds a
-// loaded snapshot at all
+// loaded state at all
 func (c *shardCache) lookupDrained(shardID string) (drained, loaded bool) {
 	c.RLock()
 	defer c.RUnlock()
 
-	_, drained = c.snapshot.drainedShards[shardID]
-	return drained, c.snapshot.lastRevision > 0
+	_, drained = c.state.drainedShards[shardID]
+	return drained, c.state.lastRevision > 0
 }
 
 func (c *shardCache) Subscribe() (<-chan struct{}, func()) {
@@ -256,24 +256,24 @@ func (c *shardCache) GetShardAssignments() store.AssignmentSnapshot {
 func (c *shardCache) GetShardAssignmentsIfNewer(knownRevision int64) (store.AssignmentSnapshot, bool) {
 	c.RLock()
 	defer c.RUnlock()
-	if c.snapshot.assignmentRev <= knownRevision {
-		return store.AssignmentSnapshot{AssignmentRevision: c.snapshot.assignmentRev}, false
+	if c.state.assignmentRev <= knownRevision {
+		return store.AssignmentSnapshot{AssignmentRevision: c.state.assignmentRev}, false
 	}
 	return c.snapshotLocked(), true
 }
 
 // snapshotLocked copies the cached state. The caller must hold the lock.
 func (c *shardCache) snapshotLocked() store.AssignmentSnapshot {
-	shardAssignments := make(map[*store.ShardOwner][]string, len(c.snapshot.executorToShards))
-	for executor, shardIDs := range c.snapshot.executorToShards {
+	shardAssignments := make(map[*store.ShardOwner][]string, len(c.state.executorToShards))
+	for executor, shardIDs := range c.state.executorToShards {
 		shardAssignments[executor] = slices.Clone(shardIDs)
 	}
 
 	return store.AssignmentSnapshot{
 		ExecutorToShards:   shardAssignments,
-		DrainedShards:      maps.Clone(c.snapshot.drainedShards),
+		DrainedShards:      maps.Clone(c.state.drainedShards),
 		RangeCover:         c.rangeCover,
-		AssignmentRevision: c.snapshot.assignmentRev,
+		AssignmentRevision: c.state.assignmentRev,
 	}
 }
 
@@ -289,7 +289,7 @@ func (c *shardCache) refreshNamespaceState(ctx context.Context) (bool, error) {
 
 func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 	shardOwners := make(map[string]*store.ShardOwner)
-	snapshot := namespaceSnapshot{
+	newState := cachedNamespaceState{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
 		executorToShards: make(map[*store.ShardOwner][]string),
 		drainedShards:    state.DrainedShards,
@@ -302,38 +302,38 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 		if assigned, ok := state.ShardAssignments[executorID]; ok {
 			shardIDs := make([]string, 0, len(assigned.AssignedShards))
 			for shardID := range assigned.AssignedShards {
-				snapshot.shardToExecutor[shardID] = shardOwner
+				newState.shardToExecutor[shardID] = shardOwner
 				shardIDs = append(shardIDs, shardID)
 			}
-			snapshot.executorToShards[shardOwner] = shardIDs
+			newState.executorToShards[shardOwner] = shardIDs
 		}
 
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(snapshot, shardOwners, state.Ranges)
+	return c.replaceNamespaceState(newState, shardOwners, state.Ranges)
 }
 
 func (c *shardCache) replaceNamespaceState(
-	next namespaceSnapshot,
+	newState cachedNamespaceState,
 	shardOwners map[string]*store.ShardOwner,
 	ranges []*store.RangeAssignment,
 ) bool {
 	c.Lock()
 	defer c.Unlock()
 
-	if next.lastRevision <= c.snapshot.lastRevision {
+	if newState.lastRevision <= c.state.lastRevision {
 		c.logger.Debug("skipping stale cache update",
-			tag.Dynamic("storeRevision", next.lastRevision),
-			tag.Dynamic("lastRevision", c.snapshot.lastRevision),
+			tag.Dynamic("storeRevision", newState.lastRevision),
+			tag.Dynamic("lastRevision", c.state.lastRevision),
 		)
 		return false
 	}
 
 	cover := c.nextRangeCoverLocked(ranges)
-	addRangeOwners(next.executorToShards, cover, shardOwners)
+	addRangeOwners(newState.executorToShards, cover, shardOwners)
 
-	c.snapshot = next
+	c.state = newState
 	c.rangeCover = cover
 	return true
 }
@@ -388,7 +388,7 @@ func getOrCreateShardOwner(shardOwners map[string]*store.ShardOwner, executorID 
 // looks again, and it returns nil when the shard still has no owner.
 func (c *shardCache) lookupShardOwner(ctx context.Context, shardID string) (*store.ShardOwner, error) {
 	c.RLock()
-	shardOwner, ok := c.snapshot.shardToExecutor[shardID]
+	shardOwner, ok := c.state.shardToExecutor[shardID]
 	c.RUnlock()
 	if ok {
 		return shardOwner, nil
@@ -399,7 +399,7 @@ func (c *shardCache) lookupShardOwner(ctx context.Context, shardID string) (*sto
 	}
 
 	c.RLock()
-	shardOwner, ok = c.snapshot.shardToExecutor[shardID]
+	shardOwner, ok = c.state.shardToExecutor[shardID]
 	c.RUnlock()
 	if ok {
 		return shardOwner, nil

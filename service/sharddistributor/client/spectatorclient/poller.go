@@ -121,7 +121,7 @@ func (p *poller) poll(ctx context.Context) (int64, bool) {
 	// apply does the final revision check.
 	if response.State != nil {
 		if _, err := p.registry.applyPolled(response.State); err != nil {
-			p.logger.Error("Applied namespace state without a valid range cover", zap.Error(err), zap.String(tag.Namespace, p.namespace))
+			p.logger.Error("Failed to apply namespace state", zap.Error(err), zap.String(tag.Namespace, p.namespace))
 		}
 	}
 	return response.AssignmentRevision, true

@@ -69,6 +69,29 @@ func TestRegistryLookupBeforeFirstState(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+func TestRegistryFailedBuildBeforeFirstState(t *testing.T) {
+	tests := []struct {
+		name  string
+		apply func(*registry, *types.WatchNamespaceStateResponse) (bool, error)
+	}{
+		{name: "streamed", apply: (*registry).applyStreamed},
+		{name: "polled", apply: (*registry).applyPolled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRegistry()
+			applied, err := tt.apply(r, &types.WatchNamespaceStateResponse{AssignmentRevision: 3, RangeAssignments: []*types.RangeAssignment{{}}})
+			assert.False(t, applied)
+			assert.Error(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, _, err = r.lookup(ctx, "key")
+			assert.ErrorIs(t, err, context.Canceled, "lookups must keep waiting for a state that builds")
+		})
+	}
+}
+
 func TestRegistryRefusedStateReleasesWaiters(t *testing.T) {
 	r := newRegistry()
 	r.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: 10})
@@ -112,11 +135,11 @@ func coverFor(t *testing.T, key, owner string) []*types.RangeAssignment {
 }
 
 func TestRegistryRangeLookup(t *testing.T) {
-	shardOwner := &ShardOwner{ExecutorID: "shard-owner", Metadata: map[string]string{"grpc_address": "shard-owner:1"}}
 	rangeOwner := &ShardOwner{ExecutorID: "range-owner", Metadata: map[string]string{"grpc_address": "range-owner:1"}}
+	newOwner := &ShardOwner{ExecutorID: "new-owner", Metadata: map[string]string{"grpc_address": "new-owner:1"}}
 	executors := []*types.ExecutorShardAssignment{
-		{ExecutorID: shardOwner.ExecutorID, Metadata: shardOwner.Metadata, AssignedShards: []*types.Shard{{ShardKey: "key"}}},
 		{ExecutorID: rangeOwner.ExecutorID, Metadata: rangeOwner.Metadata},
+		{ExecutorID: newOwner.ExecutorID, Metadata: newOwner.Metadata},
 	}
 
 	// initial is applied at revision 2 when set.
@@ -129,13 +152,11 @@ func TestRegistryRangeLookup(t *testing.T) {
 		wantErr     bool
 		wantOwner   *ShardOwner
 	}{
-		{name: "range response ignores assigned shards", next: coverFor(t, "key", "range-owner"), nextRev: 3, wantApplied: true, wantOwner: rangeOwner},
+		{name: "range response routes by its cover", next: coverFor(t, "key", "range-owner"), nextRev: 3, wantApplied: true, wantOwner: rangeOwner},
 		{name: "cover owner the response does not list is not found", next: coverFor(t, "key", "unregistered"), nextRev: 3, wantApplied: true},
-		{name: "newer cover replaces the previous one", initial: coverFor(t, "key", "range-owner"), next: coverFor(t, "key", "shard-owner"), nextRev: 3, wantApplied: true, wantOwner: shardOwner},
-		{name: "empty cover clears the previous one", initial: coverFor(t, "key", "range-owner"), nextRev: 3, wantApplied: true, wantOwner: shardOwner},
-		{name: "invalid cover drops the previous one", initial: coverFor(t, "key", "range-owner"), next: []*types.RangeAssignment{{}}, nextRev: 3, wantApplied: true, wantErr: true},
-		{name: "invalid cover does not fall back to assigned shards", next: []*types.RangeAssignment{{}}, nextRev: 3, wantApplied: true, wantErr: true},
-		{name: "stale invalid cover is refused without an error", initial: coverFor(t, "key", "range-owner"), next: []*types.RangeAssignment{{}}, nextRev: 1, wantOwner: rangeOwner},
+		{name: "newer cover replaces the previous one", initial: coverFor(t, "key", "range-owner"), next: coverFor(t, "key", "new-owner"), nextRev: 3, wantApplied: true, wantOwner: newOwner},
+		{name: "empty cover clears the previous one", initial: coverFor(t, "key", "range-owner"), nextRev: 3, wantApplied: true},
+		{name: "invalid cover is refused and the previous state kept", initial: coverFor(t, "key", "range-owner"), next: []*types.RangeAssignment{{}}, nextRev: 3, wantErr: true, wantOwner: rangeOwner},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,6 +177,12 @@ func TestRegistryRangeLookup(t *testing.T) {
 			owner, _, err := r.lookup(context.Background(), "key")
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOwner, owner)
+
+			wantRevision := int64(2)
+			if tt.wantApplied {
+				wantRevision = tt.nextRev
+			}
+			assert.Equal(t, wantRevision, r.appliedRevision(), "the applied revision moves only with an applied state")
 		})
 	}
 }
@@ -164,6 +191,7 @@ func TestRegistryStreamBehind(t *testing.T) {
 	tests := []struct {
 		name         string
 		delivered    []int64
+		ranges       []*types.RangeAssignment
 		wantStreamed int64
 		wantBehind   bool
 	}{
@@ -172,13 +200,14 @@ func TestRegistryStreamBehind(t *testing.T) {
 		{name: "caught up", delivered: []int64{5}, wantStreamed: 5},
 		{name: "refused state still counts as delivered", delivered: []int64{6, 4}, wantStreamed: 4, wantBehind: true},
 		{name: "older server sends no revision", delivered: []int64{0}, wantStreamed: 0},
+		{name: "state that fails to build still counts as delivered", delivered: []int64{5}, ranges: []*types.RangeAssignment{{}}, wantStreamed: 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRegistry()
 			r.resetStreamed()
 			for _, revision := range tt.delivered {
-				r.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: revision})
+				r.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: revision, RangeAssignments: tt.ranges})
 			}
 			streamed, behind := r.streamBehind(5)
 			assert.Equal(t, tt.wantStreamed, streamed)

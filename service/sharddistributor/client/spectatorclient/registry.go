@@ -30,13 +30,13 @@ type registry struct {
 
 // routingState is built from one response and replaced whole.
 type routingState struct {
-	// Map from shard ID to shard owner (executor ID + metadata), empty when the response carries ranges
+	// Map from shard ID to shard owner (executor ID + metadata)
 	shardToOwner map[string]*ShardOwner
 	// Map from executor ID to owner, including executors that own only ranges
 	owners map[string]*ShardOwner
 	// drainedShards is the local drain set
 	drainedShards map[string]struct{}
-	// rangeCover maps every key to a range when set, and is nil when the response carried no cover or an invalid one
+	// rangeCover maps every key to a range when set, and is nil when the response carried no ranges
 	rangeCover *store.RangeCover
 }
 
@@ -46,30 +46,30 @@ func newRegistry() *registry {
 
 // applyStreamed applies state the stream delivered. The revision counts as delivered even when the
 // state is refused, so a stream sending stale state still looks behind.
-// A non-nil error reports a range cover that failed validation, and the rest of the state was applied.
+// A state that fails to build is refused with its error, and the previous state is kept.
 func (r *registry) applyStreamed(response *types.WatchNamespaceStateResponse) (bool, error) {
-	state, coverErr := buildState(response)
+	state, err := buildState(response)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.streamed = response.AssignmentRevision
-	if !r.replace(response.AssignmentRevision, response.ShardNum, state) {
-		return false, nil
+	if err != nil {
+		return false, err
 	}
-	return true, coverErr
+	return r.replace(response.AssignmentRevision, response.ShardNum, state), nil
 }
 
 func (r *registry) applyPolled(response *types.WatchNamespaceStateResponse) (bool, error) {
-	state, coverErr := buildState(response)
+	state, err := buildState(response)
+	if err != nil {
+		return false, err
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if !r.replace(response.AssignmentRevision, response.ShardNum, state) {
-		return false, nil
-	}
-	return true, coverErr
+	return r.replace(response.AssignmentRevision, response.ShardNum, state), nil
 }
 
 // resetStreamed marks that the current stream has delivered nothing yet.
@@ -98,10 +98,17 @@ func (r *registry) replace(revision, shardNum int64, state routingState) bool {
 	return true
 }
 
-// buildState leaves an invalid range cover out of the state and returns its error. A response that
-// carries ranges fills no shard map, so an invalid cover never falls through to the shard map.
+// buildState fails on an invalid range cover. The server sends either shards or ranges, never both.
 func buildState(response *types.WatchNamespaceStateResponse) (routingState, error) {
-	isRange := len(response.RangeAssignments) > 0
+	var cover *store.RangeCover
+	if len(response.RangeAssignments) > 0 {
+		var err error
+		cover, err = fromTypesRangeCover(response.RangeAssignments)
+		if err != nil {
+			return routingState{}, fmt.Errorf("build range cover: %w", err)
+		}
+	}
+
 	// Build inverted map: shard ID -> shard owner (executor ID + metadata)
 	shardToOwner := make(map[string]*ShardOwner)
 	owners := make(map[string]*ShardOwner, len(response.Executors))
@@ -111,9 +118,6 @@ func buildState(response *types.WatchNamespaceStateResponse) (routingState, erro
 			Metadata:   executor.Metadata,
 		}
 		owners[executor.ExecutorID] = owner
-		if isRange {
-			continue
-		}
 		for _, shard := range executor.AssignedShards {
 			shardToOwner[shard.ShardKey] = owner
 		}
@@ -124,16 +128,7 @@ func buildState(response *types.WatchNamespaceStateResponse) (routingState, erro
 		drainedShards[shardKey] = struct{}{}
 	}
 
-	state := routingState{shardToOwner: shardToOwner, owners: owners, drainedShards: drainedShards}
-	if !isRange {
-		return state, nil
-	}
-	cover, err := fromTypesRangeCover(response.RangeAssignments)
-	if err != nil {
-		return state, fmt.Errorf("build range cover: %w", err)
-	}
-	state.rangeCover = cover
-	return state, nil
+	return routingState{shardToOwner: shardToOwner, owners: owners, drainedShards: drainedShards, rangeCover: cover}, nil
 }
 
 // fromTypesRangeCover leaves ModRevision zero, since the wire carries no etcd revision.

@@ -76,7 +76,7 @@ func TestFailedPollIsNotLag(t *testing.T) {
 	}
 }
 
-func TestPollerLogsInvalidRangeCover(t *testing.T) {
+func TestPollerLogsFailedApply(t *testing.T) {
 	p, client, _ := newTestPoller(t)
 	core, logs := observer.New(zapcore.InfoLevel)
 	p.logger = zap.New(core)

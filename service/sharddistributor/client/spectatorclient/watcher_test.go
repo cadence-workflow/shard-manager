@@ -118,25 +118,24 @@ func TestWatcherReconnectsWhenPollerAsks(t *testing.T) {
 	assert.NotNil(t, <-next, "reconnects")
 }
 
-func TestWatcherLogsInvalidRangeCover(t *testing.T) {
-	invalid := []*types.RangeAssignment{{}}
+func TestWatcherLogsApplyOutcome(t *testing.T) {
 	tests := []struct {
 		name      string
 		revision  int64
+		ranges    []*types.RangeAssignment
 		wantLevel zapcore.Level
 	}{
-		{name: "applied state drops the cover", revision: 3, wantLevel: zapcore.ErrorLevel},
-		{name: "stale state is only discarded", revision: 1, wantLevel: zapcore.InfoLevel},
+		{name: "state fails to build", revision: 3, ranges: []*types.RangeAssignment{{}}, wantLevel: zapcore.ErrorLevel},
+		{name: "state older than the applied one", revision: 1, wantLevel: zapcore.InfoLevel},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			w := newTestWatcher(nil)
 			core, logs := observer.New(zapcore.InfoLevel)
 			w.logger = zap.New(core)
-			_, err := w.registry.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: 2})
-			require.NoError(t, err)
+			w.registry.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: 2})
 
-			w.handleResponse(&types.WatchNamespaceStateResponse{AssignmentRevision: tt.revision, RangeAssignments: invalid})
+			w.handleResponse(&types.WatchNamespaceStateResponse{AssignmentRevision: tt.revision, RangeAssignments: tt.ranges})
 
 			require.Len(t, logs.All(), 1)
 			assert.Equal(t, tt.wantLevel, logs.All()[0].Level)

@@ -18,7 +18,7 @@ func TestPeerChooserBase_PeerForOwner(t *testing.T) {
 	peerTransport := grpc.NewTransport()
 	require.NoError(t, peerTransport.Start())
 	defer peerTransport.Stop()
-	base := NewPeerChooserBase(clientcommon.NewPeerCache(peerTransport, clock.NewRealTimeSource(), time.Minute, zap.NewNop()))
+	base := NewPeerChooserBase(peerTransport, clock.NewMockedTimeSource(), time.Minute, zap.NewNop())
 
 	p, err := base.PeerForOwner(&ShardOwner{Metadata: map[string]string{clientcommon.GrpcAddressMetadataKey: "127.0.0.1:7953"}}, "shard-1")
 	require.NoError(t, err)

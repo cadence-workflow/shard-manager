@@ -147,7 +147,7 @@ func TestSpectatorPeerChooser_Choose_Success(t *testing.T) {
 	defer peerTransport.Stop()
 
 	chooser := &SpectatorPeerChooser{
-		PeerChooserBase: NewPeerChooserBase(clientcommon.NewPeerCache(peerTransport, clock.NewRealTimeSource(), time.Minute, zap.NewNop())),
+		PeerChooserBase: NewPeerChooserBase(peerTransport, clock.NewMockedTimeSource(), time.Minute, zap.NewNop()),
 		spectators: &Spectators{
 			spectators: map[string]Spectator{
 				"test-namespace": mockSpectator,

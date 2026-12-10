@@ -2,11 +2,14 @@ package spectatorclient
 
 import (
 	"errors"
+	"time"
 
 	"go.uber.org/yarpc/api/peer"
 	"go.uber.org/yarpc/pkg/lifecycle"
 	"go.uber.org/yarpc/yarpcerrors"
+	"go.uber.org/zap"
 
+	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 )
@@ -18,8 +21,11 @@ type PeerChooserBase struct {
 	once  *lifecycle.Once
 }
 
-func NewPeerChooserBase(peers *clientcommon.PeerCache) PeerChooserBase {
-	return PeerChooserBase{peers: peers, once: lifecycle.NewOnce()}
+func NewPeerChooserBase(peerTransport peer.Transport, timeSource clock.TimeSource, peerTTL time.Duration, logger *zap.Logger) PeerChooserBase {
+	return PeerChooserBase{
+		peers: clientcommon.NewPeerCache(peerTransport, timeSource, peerTTL, logger),
+		once:  lifecycle.NewOnce(),
+	}
 }
 
 // PeerForOwner returns the peer at the grpc_address the owner publishes.

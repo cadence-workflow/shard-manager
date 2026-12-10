@@ -45,7 +45,7 @@ func TestPeerChooser_Choose(t *testing.T) {
 			spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), tt.shardNumErr).MaxTimes(1)
 			spectator.EXPECT().GetShardOwner(gomock.Any(), "12").
 				Return(&spectatorclient.ShardOwner{Metadata: withAddress}, tt.ownerErr).MaxTimes(1)
-			chooser := NewPeerChooser(clientcommon.NewPeerCache(peerTransport, clock.NewRealTimeSource(), time.Minute, zap.NewNop()))
+			chooser := NewPeerChooser(peerTransport, clock.NewMockedTimeSource(), time.Minute, zap.NewNop())
 			chooser.Spectator = KeySpectator{spectator}
 
 			p, _, err := chooser.Choose(context.Background(), &transport.Request{ShardKey: tt.shardKey})

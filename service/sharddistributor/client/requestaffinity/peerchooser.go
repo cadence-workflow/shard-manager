@@ -2,12 +2,14 @@ package requestaffinity
 
 import (
 	"context"
+	"time"
 
 	"go.uber.org/yarpc/api/peer"
 	"go.uber.org/yarpc/api/transport"
 	"go.uber.org/yarpc/yarpcerrors"
+	"go.uber.org/zap"
 
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
+	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/spectatorclient"
 )
 
@@ -20,8 +22,8 @@ type PeerChooser struct {
 
 var _ peer.Chooser = (*PeerChooser)(nil)
 
-func NewPeerChooser(peers *clientcommon.PeerCache) *PeerChooser {
-	return &PeerChooser{PeerChooserBase: spectatorclient.NewPeerChooserBase(peers)}
+func NewPeerChooser(peerTransport peer.Transport, timeSource clock.TimeSource, peerTTL time.Duration, logger *zap.Logger) *PeerChooser {
+	return &PeerChooser{PeerChooserBase: spectatorclient.NewPeerChooserBase(peerTransport, timeSource, peerTTL, logger)}
 }
 
 func (c *PeerChooser) Choose(ctx context.Context, req *transport.Request) (peer.Peer, func(error), error) {

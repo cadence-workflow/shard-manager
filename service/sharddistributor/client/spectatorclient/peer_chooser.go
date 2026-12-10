@@ -52,7 +52,7 @@ func NewSpectatorPeerChooser(
 	params SpectatorPeerChooserParams,
 ) SpectatorPeerChooserInterface {
 	return &SpectatorPeerChooser{
-		PeerChooserBase: NewPeerChooserBase(clientcommon.NewPeerCache(params.Transport, params.TimeSource, params.Config.GetPeerTTL(), params.Logger)),
+		PeerChooserBase: NewPeerChooserBase(params.Transport, params.TimeSource, params.Config.GetPeerTTL(), params.Logger),
 	}
 }
 

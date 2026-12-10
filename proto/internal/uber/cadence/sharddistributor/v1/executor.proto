@@ -22,6 +22,8 @@ message HeartbeatRequest {
   HostMetadata host_metadata = 7;
   // Keyed by range ID and replaces shard_status_reports in range mode.
   map<string, RangeLoadReport> range_load_reports = 8;
+  // Identifying attributes of the executor, such as its zone.
+  map<string, string> tags = 9;
 }
 
 // HostMetadata carries host-level attributes reported on each heartbeat

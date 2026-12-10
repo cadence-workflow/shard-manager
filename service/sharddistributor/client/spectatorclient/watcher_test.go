@@ -12,6 +12,8 @@ import (
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/cadence-workflow/shard-manager/client/sharddistributor"
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -114,6 +116,31 @@ func TestWatcherReconnectsWhenPollerAsks(t *testing.T) {
 
 	reconnect <- struct{}{}
 	assert.NotNil(t, <-next, "reconnects")
+}
+
+func TestWatcherLogsApplyOutcome(t *testing.T) {
+	tests := []struct {
+		name      string
+		revision  int64
+		ranges    []*types.RangeAssignment
+		wantLevel zapcore.Level
+	}{
+		{name: "state fails to build", revision: 3, ranges: []*types.RangeAssignment{{}}, wantLevel: zapcore.ErrorLevel},
+		{name: "state older than the applied one", revision: 1, wantLevel: zapcore.InfoLevel},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newTestWatcher(nil)
+			core, logs := observer.New(zapcore.InfoLevel)
+			w.logger = zap.New(core)
+			w.registry.applyStreamed(&types.WatchNamespaceStateResponse{AssignmentRevision: 2})
+
+			w.handleResponse(&types.WatchNamespaceStateResponse{AssignmentRevision: tt.revision, RangeAssignments: tt.ranges})
+
+			require.Len(t, logs.All(), 1)
+			assert.Equal(t, tt.wantLevel, logs.All()[0].Level)
+		})
+	}
 }
 
 func newTestWatcher(client sharddistributor.Client) *streamWatcher {

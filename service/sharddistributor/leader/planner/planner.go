@@ -48,9 +48,12 @@ func (p *Planner) Plan(
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 	assignableShardIDs := withoutDrainedShards(p.shardIDs, namespaceState.DrainedShards)
 
+	// Shards stay on executors that are assignable. Executors without shards get some from the others.
 	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, assignableShardIDs, assignableExecutors)
-	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, assignableShardIDs)
 	plannedDistribution = stealShardsForEmptyExecutors(plannedDistribution)
+
+	// Shards without an owner are distributed round robin.
+	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, assignableShardIDs)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
 

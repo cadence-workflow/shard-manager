@@ -42,15 +42,6 @@ type (
 		maximumAttempts    int
 	}
 
-	// MultiPhasesRetryPolicy implements a policy that first use one policy to get next delay,
-	// and once expired use the next policy for the following retry.
-	// It can achieve fast retries in first phase then slowly retires in second phase.
-	// The supported retry policy is ExponentialRetryPolicy.
-	// To have the correct next delay, set the maximumAttempts in the non-final policy.
-	MultiPhasesRetryPolicy struct {
-		policies []*ExponentialRetryPolicy
-	}
-
 	retrierImpl struct {
 		policy         RetryPolicy
 		clock          clock.TimeSource
@@ -72,19 +63,6 @@ func NewExponentialRetryPolicy(initialInterval time.Duration) *ExponentialRetryP
 	return p
 }
 
-// NewMultiPhasesRetryPolicy creates MultiPhasesRetryPolicy
-func NewMultiPhasesRetryPolicy(policies ...*ExponentialRetryPolicy) *MultiPhasesRetryPolicy {
-
-	for i := 0; i < len(policies)-1; i++ {
-		if policies[i].maximumAttempts == noMaximumAttempts {
-			panic("Non final retry policy in MultiPhasesRetryPolicy need to set maximum attempts")
-		}
-	}
-	return &MultiPhasesRetryPolicy{
-		policies: policies,
-	}
-}
-
 // NewRetrier is used for creating a new instance of Retrier
 func NewRetrier(policy RetryPolicy, clock clock.TimeSource) Retrier {
 	if policy == nil {
@@ -100,13 +78,6 @@ func NewRetrier(policy RetryPolicy, clock clock.TimeSource) Retrier {
 		startTime:      clock.Now(),
 		currentAttempt: 0,
 	}
-}
-
-// SetInitialInterval sets the initial interval used by ExponentialRetryPolicy for the very first retry
-// All later retries are computed using the following formula:
-// initialInterval * math.Pow(backoffCoefficient, currentAttempt)
-func (p *ExponentialRetryPolicy) SetInitialInterval(initialInterval time.Duration) {
-	p.initialInterval = initialInterval
 }
 
 // SetBackoffCoefficient sets the coefficient used by ExponentialRetryPolicy to compute next delay for each retry
@@ -172,19 +143,6 @@ func (p *ExponentialRetryPolicy) ComputeNextDelay(elapsedTime time.Duration, num
 	nextInterval = nextInterval*0.8 + float64(rand.Intn(jitterPortion))
 
 	return time.Duration(nextInterval)
-}
-
-// ComputeNextDelay returns the next delay interval.
-func (tp MultiPhasesRetryPolicy) ComputeNextDelay(elapsedTime time.Duration, numAttempts int) time.Duration {
-	previousStageRetryCount := 0
-	for _, policy := range tp.policies {
-		nextInterval := policy.ComputeNextDelay(elapsedTime, numAttempts-previousStageRetryCount)
-		if nextInterval != done {
-			return nextInterval
-		}
-		previousStageRetryCount += policy.maximumAttempts
-	}
-	return done
 }
 
 // Reset will set the Retrier into initial state

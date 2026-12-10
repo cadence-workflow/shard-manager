@@ -235,44 +235,6 @@ func TestRetrierReset(t *testing.T) {
 	require.Less(t, afterReset, maxDelay)
 }
 
-func TestMultiPhasesRetryPolicy(t *testing.T) {
-	firstPolicy := NewExponentialRetryPolicy(50 * time.Millisecond)
-	firstPolicy.SetMaximumAttempts(3)
-	secondPolicy := NewExponentialRetryPolicy(2 * time.Second)
-	secondPolicy.SetMaximumInterval(128 * time.Second)
-	secondPolicy.SetExpirationInterval(5 * time.Minute)
-	policy := NewMultiPhasesRetryPolicy(firstPolicy, secondPolicy)
-
-	r, timeSource := createRetrier(policy)
-	expectedResult := []time.Duration{
-		50 * time.Millisecond,
-		100 * time.Millisecond,
-		200 * time.Millisecond,
-		2 * time.Second,
-		4 * time.Second,
-		8 * time.Second,
-		16 * time.Second,
-		32 * time.Second,
-		64 * time.Second,
-		128 * time.Second,
-		45650 * time.Millisecond,
-		done,
-	}
-
-	for i, expected := range expectedResult {
-		next := r.NextBackOff()
-		if expected == done {
-			require.Equal(t, done, next, "step %d: expected backoff to be done", i)
-			continue
-		}
-
-		minDelay, maxDelay := getNextBackoffRange(expected)
-		require.GreaterOrEqual(t, next, minDelay, "step %d: NextBackOff too low", i)
-		require.Less(t, next, maxDelay, "step %d: NextBackOff too high", i)
-		timeSource.Advance(expected)
-	}
-}
-
 func createPolicy(initialInterval time.Duration) *ExponentialRetryPolicy {
 	policy := NewExponentialRetryPolicy(initialInterval)
 	policy.SetBackoffCoefficient(2)

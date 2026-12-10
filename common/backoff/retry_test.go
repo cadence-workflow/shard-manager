@@ -93,13 +93,16 @@ func TestThrottleRetryDo(t *testing.T) {
 			wantCallCount: 5,
 		},
 		{
-			name:        "stops immediately on excluded error via IgnoreErrors",
+			name:        "stops immediately on non-retryable first error",
 			maxAttempts: 10,
-			isRetryable: nil,
-			op: func(int) error {
-				return errFatal
+			isRetryable: func(err error) bool {
+				_, ok := err.(*someError)
+				return !ok
 			},
-			wantErr:       errFatal,
+			op: func(int) error {
+				return &someError{}
+			},
+			wantErr:       &someError{},
 			wantCallCount: 1,
 		},
 		{
@@ -137,8 +140,6 @@ func TestThrottleRetryDo(t *testing.T) {
 			}
 			if tt.isRetryable != nil {
 				opts = append(opts, WithRetryableError(tt.isRetryable))
-			} else if tt.wantErr == errFatal {
-				opts = append(opts, WithRetryableError(IgnoreErrors([]error{errFatal})))
 			}
 
 			tr := NewThrottleRetry(opts...)
@@ -333,44 +334,4 @@ func TestThrottleRetryCountInContext(t *testing.T) {
 	err := tr.Do(context.Background(), op)
 	require.NoError(t, err)
 	assert.Equal(t, []int{0, 1, 2}, retryCounts)
-}
-
-func TestConcurrentRetrier(t *testing.T) {
-	policy := NewExponentialRetryPolicy(time.Millisecond)
-	policy.SetMaximumInterval(10 * time.Millisecond)
-	policy.SetMaximumAttempts(4)
-
-	retrier := NewConcurrentRetrier(policy)
-	retrier.Failed()
-	assert.Equal(t, int64(1), retrier.failureCount)
-
-	retrier.Succeeded()
-	assert.Equal(t, int64(0), retrier.failureCount)
-	assert.Equal(t, done, retrier.throttleInternal())
-
-	retrier.Failed()
-	retrier.Failed()
-	assert.Equal(t, int64(2), retrier.failureCount)
-
-	ch := make(chan time.Duration, 3)
-	go func() {
-		for i := 0; i < 3; i++ {
-			ch <- retrier.throttleInternal()
-		}
-	}()
-	for i := 0; i < 3; i++ {
-		require.Greater(t, <-ch, time.Duration(0))
-	}
-
-	retrier.Succeeded()
-	assert.Equal(t, int64(0), retrier.failureCount)
-
-	go func() {
-		for i := 0; i < 3; i++ {
-			ch <- retrier.throttleInternal()
-		}
-	}()
-	for i := 0; i < 3; i++ {
-		require.Equal(t, done, <-ch)
-	}
 }

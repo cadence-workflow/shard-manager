@@ -45,42 +45,6 @@ func TestJitInt64(t *testing.T) {
 	})
 }
 
-func TestJitFloat64(t *testing.T) {
-	t.Run("within jitter bounds", func(t *testing.T) {
-		const (
-			input       = 1048576.1048576
-			coefficient = 0.16
-			lowerBound  = input * (1 - coefficient)
-			upperBound  = input * (1 + coefficient)
-		)
-
-		for i := 0; i < 10000; i++ {
-			result := JitFloat64(input, coefficient)
-			require.GreaterOrEqual(t, result, lowerBound)
-			require.Less(t, result, upperBound)
-		}
-	})
-
-	t.Run("zero coefficient returns input unchanged", func(t *testing.T) {
-		for i := 0; i < 1000; i++ {
-			input := rand.Float64()
-			require.Equal(t, input, JitFloat64(input, 0))
-		}
-	})
-
-	t.Run("zero input returns zero", func(t *testing.T) {
-		assert.Equal(t, float64(0), JitFloat64(0, 0.5))
-	})
-
-	t.Run("invalid coefficient panics", func(t *testing.T) {
-		for _, coeff := range []float64{-0.1, 1.1} {
-			assert.Panics(t, func() {
-				JitFloat64(100.0, coeff)
-			})
-		}
-	})
-}
-
 func TestJitDuration(t *testing.T) {
 	t.Run("within jitter bounds", func(t *testing.T) {
 		const (

@@ -1,4 +1,4 @@
-package cadence
+package shardmanager
 
 import (
 	"context"
@@ -15,20 +15,20 @@ import (
 	"go.uber.org/fx/fxtest"
 )
 
-type CadenceSuite struct {
+type ServerSuite struct {
 	*require.Assertions
 	suite.Suite
 }
 
-func TestCadenceSuite(t *testing.T) {
-	suite.Run(t, new(CadenceSuite))
+func TestServerSuite(t *testing.T) {
+	suite.Run(t, new(ServerSuite))
 }
 
-func (s *CadenceSuite) SetupTest() {
+func (s *ServerSuite) SetupTest() {
 	s.Assertions = require.New(s.T())
 }
 
-func (s *CadenceSuite) TestIsValidService() {
+func (s *ServerSuite) TestIsValidService() {
 	s.True(isValidService("shard-distributor"))
 	s.False(isValidService("history"))
 	s.False(isValidService("matching"))
@@ -39,7 +39,7 @@ func (s *CadenceSuite) TestIsValidService() {
 	s.False(isValidService("foobar"))
 }
 
-func (s *CadenceSuite) TestPath() {
+func (s *ServerSuite) TestPath() {
 	s.Equal("foo/bar", constructPathIfNeed("foo", "bar"))
 	s.Equal("/bar", constructPathIfNeed("foo", "/bar"))
 }

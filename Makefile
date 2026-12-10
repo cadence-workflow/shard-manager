@@ -537,7 +537,7 @@ test: ## Build and run all tests locally
 	$Q rm -f test
 	$Q rm -f test.log
 	$Q echo Running special test cases without race detector:
-	$Q go test -v ./cmd/server/cadence/
+	$Q go test -v ./cmd/server/shardmanager/
 	$Q $(call looptest,$(PKG_TEST_DIRS))
 
 test_dirs:
@@ -560,7 +560,7 @@ cover_profile:
 	$Q echo "mode: atomic" > $(UNIT_COVER_FILE)
 
 	$Q echo Running special test cases without race detector:
-	$Q go test ./cmd/server/cadence/
+	$Q go test ./cmd/server/shardmanager/
 	$Q echo Running package tests:
 	$Q go test $(PKG_TEST_DIRS) $(TEST_ARG) -coverprofile=$(UNIT_COVER_FILE)
 

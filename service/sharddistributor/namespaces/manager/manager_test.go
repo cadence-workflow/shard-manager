@@ -1,20 +1,25 @@
 package manager
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/yarpc"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
+	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -32,11 +37,13 @@ func TestNew(t *testing.T) {
 
 	lifecycle := fxtest.NewLifecycle(t)
 	m := New(Params{
-		Registry:   namespaces.MustNewRegistry(cfg),
-		Store:      mockStore,
-		Logger:     testlogger.New(t),
-		TimeSource: clock.NewRealTimeSource(),
-		Lifecycle:  lifecycle,
+		Registry:        namespaces.MustNewRegistry(cfg),
+		Store:           mockStore,
+		Logger:          testlogger.New(t),
+		MetricsClient:   metrics.NewNoopMetricsClient(),
+		TimeSource:      clock.NewRealTimeSource(),
+		ElectionFactory: stubElectionFactory{onStop: func() {}},
+		Lifecycle:       lifecycle,
 	})
 	lifecycle.RequireStart()
 	defer lifecycle.RequireStop()
@@ -78,60 +85,43 @@ func TestNew(t *testing.T) {
 
 func TestStartStop(t *testing.T) {
 	tests := []struct {
-		name     string
-		expect   func(a, b, c *cache.MockShardCache)
-		wantErr  string
-		wantLogs []string
+		name    string
+		expect  func(a, b, c *MockNamespace)
+		wantErr string
 	}{
 		{
 			name: "stops in reverse order",
-			expect: func(a, b, c *cache.MockShardCache) {
+			expect: func(a, b, c *MockNamespace) {
 				gomock.InOrder(
 					a.EXPECT().Start().Return(nil),
 					b.EXPECT().Start().Return(nil),
 					c.EXPECT().Start().Return(nil),
+
 					c.EXPECT().Stop(),
 					b.EXPECT().Stop(),
 					a.EXPECT().Stop(),
 				)
 			},
-			wantLogs: []string{
-				"info: a Starting", "info: a Started",
-				"info: b Starting", "info: b Started",
-				"info: c Starting", "info: c Started",
-				"info: c Stopping", "info: c Stopped",
-				"info: b Stopping", "info: b Stopped",
-				"info: a Stopping", "info: a Stopped",
-			},
 		},
 		{
 			name: "start failure stops only the started namespaces",
-			expect: func(a, b, _ *cache.MockShardCache) {
+			expect: func(a, b, _ *MockNamespace) {
 				gomock.InOrder(
 					a.EXPECT().Start().Return(nil),
 					b.EXPECT().Start().Return(errors.New("boom")),
+
 					a.EXPECT().Stop(),
 				)
 			},
-			wantErr: `start cache of namespace "b": boom`,
-			wantLogs: []string{
-				"info: a Starting", "info: a Started",
-				"info: b Starting", "error: b StartFailed",
-				"info: a Stopping", "info: a Stopped",
-			},
+			wantErr: "boom",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			cacheA, cacheB, cacheC := cache.NewMockShardCache(ctrl), cache.NewMockShardCache(ctrl), cache.NewMockShardCache(ctrl)
-			tt.expect(cacheA, cacheB, cacheC)
-			logger, logs := testlogger.NewObserved(t)
-			m := newManager(logger, []Namespace{
-				newNamespace(config.Namespace{Name: "a"}, cacheA),
-				newNamespace(config.Namespace{Name: "b"}, cacheB),
-				newNamespace(config.Namespace{Name: "c"}, cacheC),
-			})
+			a, b, c := newMockNamespace(ctrl, "a"), newMockNamespace(ctrl, "b"), newMockNamespace(ctrl, "c")
+			tt.expect(a, b, c)
+			m := newManager([]Namespace{a, b, c})
 
 			if err := m.Start(); tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
@@ -139,13 +129,79 @@ func TestStartStop(t *testing.T) {
 				require.NoError(t, err)
 				m.Stop()
 			}
-
-			var gotLogs []string
-			for _, entry := range logs.All() {
-				fields := entry.ContextMap()
-				gotLogs = append(gotLogs, fmt.Sprintf("%v: %v %v", entry.Level, fields["shard-namespace"], fields["lifecycle"]))
-			}
-			assert.Equal(t, tt.wantLogs, gotLogs)
 		})
 	}
+}
+
+func newMockNamespace(ctrl *gomock.Controller, name string) *MockNamespace {
+	ns := NewMockNamespace(ctrl)
+	ns.EXPECT().Name().Return(name).AnyTimes()
+	return ns
+}
+
+func TestNamespacesStopBeforeDispatcher(t *testing.T) {
+	electionStopped := make(chan struct{})
+	dispatcherConstructed := false
+
+	mockStore := store.NewMockStore(gomock.NewController(t))
+	mockStore.EXPECT().SubscribeToNamespaceChanges("test-namespace").Return((<-chan struct{})(make(chan struct{})), nil)
+
+	app := fxtest.New(t,
+		fx.Supply(
+			namespaces.MustNewRegistry(config.ShardDistribution{
+				Namespaces: []config.Namespace{
+					{Name: "test-namespace", Type: config.NamespaceTypeFixed, ShardNum: 1},
+				},
+			}),
+			fx.Annotate(mockStore, fx.As(new(store.Store))),
+			fx.Annotate(testlogger.New(t), fx.As(new(log.Logger))),
+			fx.Annotate(metrics.NewNoopMetricsClient(), fx.As(new(metrics.Client))),
+			fx.Annotate(clock.NewRealTimeSource(), fx.As(new(clock.TimeSource))),
+			fx.Annotate(stubElectionFactory{onStop: func() { close(electionStopped) }}, fx.As(new(election.Factory))),
+		),
+		fx.Provide(func(lifecycle fx.Lifecycle) yarpc.ClientConfig {
+			dispatcherConstructed = true
+			lifecycle.Append(fx.StopHook(func() error {
+				select {
+				case <-electionStopped:
+					return nil
+				case <-time.After(time.Second):
+					return errors.New("dispatcher stopped before the leader election")
+				}
+			}))
+			return &yarpc.Dispatcher{}
+		}),
+		Module,
+		fx.Invoke(func(*Manager) {}),
+	)
+
+	app.RequireStart().RequireStop()
+
+	// fx skips constructors nothing depends on, so without this the test would
+	// pass vacuously if Params ever dropped the dispatcher dependency.
+	require.True(t, dispatcherConstructed, "manager must depend on the dispatcher to order its shutdown against it")
+}
+
+// stubElectionFactory creates electors that never win and call onStop once
+// their election is cancelled.
+type stubElectionFactory struct {
+	onStop func()
+}
+
+func (f stubElectionFactory) CreateElector(context.Context, config.Namespace) (election.Elector, error) {
+	return stubElector(f), nil
+}
+
+type stubElector struct {
+	onStop func()
+}
+
+func (e stubElector) Run(ctx context.Context) <-chan bool {
+	leaderCh := make(chan bool)
+	go func() {
+		<-ctx.Done()
+		e.onStop()
+		close(leaderCh)
+	}()
+	return leaderCh
 }

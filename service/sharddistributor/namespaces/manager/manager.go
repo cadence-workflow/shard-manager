@@ -1,15 +1,16 @@
 package manager
 
 import (
-	"fmt"
-
 	"go.uber.org/fx"
+	"go.uber.org/yarpc"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log"
-	"github.com/cadence-workflow/shard-manager/common/log/tag"
+	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -24,18 +25,25 @@ var Module = fx.Module("namespace-manager",
 type Manager struct {
 	namespaces []Namespace
 	byName     map[string]Namespace
-	logger     log.Logger
 }
 
 // Params are the dependencies shared by all namespaces.
 type Params struct {
 	fx.In
 
-	Registry   *namespaces.Registry
-	Store      store.Store
-	Logger     log.Logger
-	TimeSource clock.TimeSource
-	Lifecycle  fx.Lifecycle
+	Registry        *namespaces.Registry
+	Store           store.Store
+	Logger          log.Logger
+	MetricsClient   metrics.Client
+	TimeSource      clock.TimeSource
+	ElectionFactory election.Factory
+	DrainObserver   clientcommon.DrainSignalObserver `optional:"true"`
+	Lifecycle       fx.Lifecycle
+
+	// DispatcherOrdering enforces lifecycle ordering so namespaces stop, and
+	// release their leadership, before dispatcher.Stop. Typed as ClientConfig so
+	// yarpcfx-style apps, which expose their dispatcher only as one, can satisfy it.
+	DispatcherOrdering yarpc.ClientConfig
 }
 
 // New builds every namespace in the registry and ties their start and stop to
@@ -44,10 +52,11 @@ func New(p Params) *Manager {
 	var namespaces []Namespace
 	for _, nsCfg := range p.Registry.List() {
 		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource)
-		namespaces = append(namespaces, newNamespace(nsCfg, shardCache))
+		electionHandler := election.NewHandler(nsCfg, p.Logger, p.MetricsClient, p.ElectionFactory, p.DrainObserver)
+		namespaces = append(namespaces, newNamespace(nsCfg, p.Logger, shardCache, electionHandler))
 	}
 
-	m := newManager(p.Logger, namespaces)
+	m := newManager(namespaces)
 	p.Lifecycle.Append(fx.StartStopHook(m.Start, m.Stop))
 	return m
 }
@@ -56,7 +65,7 @@ func New(p Params) *Manager {
 // started before it are stopped again.
 func (m *Manager) Start() error {
 	for i, ns := range m.namespaces {
-		if err := m.startNamespace(ns); err != nil {
+		if err := ns.Start(); err != nil {
 			m.stopNamespaces(m.namespaces[:i])
 			return err
 		}
@@ -71,39 +80,20 @@ func (m *Manager) Stop() {
 
 func (m *Manager) stopNamespaces(nss []Namespace) {
 	for i := len(nss) - 1; i >= 0; i-- {
-		m.stopNamespace(nss[i])
+		nss[i].Stop()
 	}
-}
-
-func (m *Manager) startNamespace(ns Namespace) error {
-	logger := m.logger.WithTags(tag.ShardNamespace(ns.Name()))
-	logger.Info("Namespace state changed", tag.LifeCycleStarting)
-	if err := ns.Cache().Start(); err != nil {
-		logger.Error("Namespace state changed", tag.LifeCycleStartFailed, tag.Error(err))
-		return fmt.Errorf("start cache of namespace %q: %w", ns.Name(), err)
-	}
-	logger.Info("Namespace state changed", tag.LifeCycleStarted)
-	return nil
-}
-
-func (m *Manager) stopNamespace(ns Namespace) {
-	logger := m.logger.WithTags(tag.ShardNamespace(ns.Name()))
-	logger.Info("Namespace state changed", tag.LifeCycleStopping)
-	ns.Cache().Stop()
-	logger.Info("Namespace state changed", tag.LifeCycleStopped)
 }
 
 // NewTestManager builds a Manager over already-constructed namespaces, such as
 // mocks, and does not manage their lifecycle. It is meant for tests only.
 func NewTestManager(nss ...Namespace) *Manager {
-	return newManager(log.NewNoop(), nss)
+	return newManager(nss)
 }
 
-func newManager(logger log.Logger, nss []Namespace) *Manager {
+func newManager(nss []Namespace) *Manager {
 	m := &Manager{
 		namespaces: nss,
 		byName:     make(map[string]Namespace, len(nss)),
-		logger:     logger,
 	}
 	for _, ns := range nss {
 		m.byName[ns.Name()] = ns

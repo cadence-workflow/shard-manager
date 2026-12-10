@@ -36,8 +36,8 @@ heartbeats write in an unguarded transaction, and drain/undrain writes use `NopG
 The leader rebalances when its term starts and whenever executor state changes. Each
 pass drops executors that stopped heartbeating and shards/hosts that are drained,
 spreads unassigned shards across the active executors, and applies load-balance moves
-from the namespace's configured strategy (`naive` or `greedy`; see [Greedy load
-balancing](greedy-load-balancing.md)). Only changed assignments are written to etcd.
+through the namespace's load-balancing component, which supports multiple strategies.
+Only changed assignments are written to etcd.
 If nothing changed, the leader writes nothing.
 
 ## How executors learn their assignments

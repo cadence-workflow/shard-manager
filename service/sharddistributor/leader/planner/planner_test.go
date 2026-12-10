@@ -42,7 +42,7 @@ func TestPlan(t *testing.T) {
 	plan, err := planner.Plan(namespaceState, storedDistribution, assignableExecutors, metrics.NoopScope)
 	require.NoError(t, err)
 
-	assert.Equal(t, staleExecutorShardIDs, plan.ReassignedShards)
+	assert.Equal(t, staleExecutorShardIDs, plan.ShardsThatHadNoOwner)
 
 	keptShardOwner, _ := plan.Distribution.OwnerOf(keptShardID)
 	assert.Equal(t, keptExecutorID, keptShardOwner, "a shard on an assignable executor should keep its owner")
@@ -136,7 +136,7 @@ func TestFindShardsWithoutOwner(t *testing.T) {
 	}
 }
 
-func TestFillEmptyExecutors(t *testing.T) {
+func TestStealShardsForEmptyExecutors(t *testing.T) {
 	cases := []struct {
 		name                           string
 		shardsByExecutor               map[string][]string
@@ -185,7 +185,7 @@ func TestFillEmptyExecutors(t *testing.T) {
 			distribution := assignment.DistributionFromShardsByExecutor(c.shardsByExecutor)
 			originalDistribution := distribution.Clone()
 
-			filledDistribution := fillEmptyExecutors(distribution)
+			filledDistribution := stealShardsForEmptyExecutors(distribution)
 
 			for executorID, originalShards := range c.shardsByExecutor {
 				if len(originalShards) == 0 {

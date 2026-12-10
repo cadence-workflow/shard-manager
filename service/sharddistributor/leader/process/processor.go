@@ -402,7 +402,7 @@ func (p *namespaceProcessor) emitPlanMetrics(
 	plan planner.Plan,
 	metricsLoopScope metrics.Scope,
 ) {
-	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.ReassignedShards)))
+	metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNumRebalancedShards, int64(len(plan.ShardsThatHadNoOwner)))
 
 	drainedAssignedShards := findDrainedAssignedShards(namespaceState, assignableExecutors)
 	if len(drainedAssignedShards) > 0 {

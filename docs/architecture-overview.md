@@ -25,8 +25,11 @@ Shard Manager never sits in the request path — callers route directly to the o
 
 Namespaces are the unit of configuration: a namespace has a static set of shards
 (`shardNum`), distributed across its executors. Each namespace has one leader, elected
-through etcd — a lease-backed leader key, whose term ends when the lease expires. Store
-writes are guarded on leadership, so only the current leader's writes apply.
+through etcd — a lease-backed leader key, whose term ends when the lease expires. The
+leader's assignment writes (`AssignShards`, `DeleteExecutors`) are guarded on
+leadership: the guard conditions the write on the leader key's revision, so only the
+current leader's assignment changes apply. Other writes are not guarded — executor
+heartbeats write in an unguarded transaction, and drain/undrain writes use `NopGuard`.
 
 The leader runs a rebalance loop: an initial rebalance when its term starts, then again
 whenever executor state changes (rate-limited by a cooldown). Each pass:
@@ -67,7 +70,11 @@ Per namespace, under `<prefix>/<namespace>/`:
   `assigned_state`, `metadata`, `statistics`, `host_metadata`
 - `drained_shards/<shardID>`, `drained_hosts/<hostname>` — drain markers
 - `ranges/<rangeID>` — range assignments
-- `_assignment_versions/<namespace>` — revision bumped by every assignment-changing write
+
+Outside the namespace prefix, at `<prefix>/_assignment_versions/<namespace>`: a
+revision bumped by every write that changes assignments, drained shards, or executor
+metadata. It sits beside the namespace prefixes on purpose, so a namespace reset can
+delete the whole prefix and touch the version key in the same atomic write.
 
 Leader election uses a separate lease-backed key per namespace.
 

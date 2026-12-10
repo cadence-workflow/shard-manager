@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
@@ -79,88 +77,51 @@ func TestNew(t *testing.T) {
 			assert.Equal(t, tt.namespace, ns.Name())
 			assert.Equal(t, tt.wantConfig, ns.Config())
 			assert.NotNil(t, ns.Cache())
-			assert.NotNil(t, ns.ElectionHandler())
 		})
 	}
 
 	assert.Len(t, m.List(), 2)
 }
 
-type mockComponents struct {
-	cache    *cache.MockShardCache
-	election *election.MockHandler
-}
-
-func newMockComponents(ctrl *gomock.Controller) mockComponents {
-	return mockComponents{cache: cache.NewMockShardCache(ctrl), election: election.NewMockHandler(ctrl)}
-}
-
 func TestStartStop(t *testing.T) {
 	tests := []struct {
-		name     string
-		expect   func(a, b, c mockComponents)
-		wantErr  string
-		wantLogs []string
+		name    string
+		expect  func(a, b, c *MockNamespace)
+		wantErr string
 	}{
 		{
 			name: "stops in reverse order",
-			expect: func(a, b, c mockComponents) {
+			expect: func(a, b, c *MockNamespace) {
 				gomock.InOrder(
-					a.cache.EXPECT().Start().Return(nil),
-					a.election.EXPECT().Start(),
-					b.cache.EXPECT().Start().Return(nil),
-					b.election.EXPECT().Start(),
-					c.cache.EXPECT().Start().Return(nil),
-					c.election.EXPECT().Start(),
+					a.EXPECT().Start().Return(nil),
+					b.EXPECT().Start().Return(nil),
+					c.EXPECT().Start().Return(nil),
 
-					c.election.EXPECT().Stop(),
-					c.cache.EXPECT().Stop(),
-					b.election.EXPECT().Stop(),
-					b.cache.EXPECT().Stop(),
-					a.election.EXPECT().Stop(),
-					a.cache.EXPECT().Stop(),
+					c.EXPECT().Stop(),
+					b.EXPECT().Stop(),
+					a.EXPECT().Stop(),
 				)
-			},
-			wantLogs: []string{
-				"info: a Starting", "info: a Started",
-				"info: b Starting", "info: b Started",
-				"info: c Starting", "info: c Started",
-				"info: c Stopping", "info: c Stopped",
-				"info: b Stopping", "info: b Stopped",
-				"info: a Stopping", "info: a Stopped",
 			},
 		},
 		{
 			name: "start failure stops only the started namespaces",
-			expect: func(a, b, _ mockComponents) {
+			expect: func(a, b, _ *MockNamespace) {
 				gomock.InOrder(
-					a.cache.EXPECT().Start().Return(nil),
-					a.election.EXPECT().Start(),
-					b.cache.EXPECT().Start().Return(errors.New("boom")),
+					a.EXPECT().Start().Return(nil),
+					b.EXPECT().Start().Return(errors.New("boom")),
 
-					a.election.EXPECT().Stop(),
-					a.cache.EXPECT().Stop(),
+					a.EXPECT().Stop(),
 				)
 			},
-			wantErr: `start cache of namespace "b": boom`,
-			wantLogs: []string{
-				"info: a Starting", "info: a Started",
-				"info: b Starting", "error: b StartFailed",
-				"info: a Stopping", "info: a Stopped",
-			},
+			wantErr: "boom",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			a, b, c := newMockComponents(ctrl), newMockComponents(ctrl), newMockComponents(ctrl)
+			a, b, c := newMockNamespace(ctrl, "a"), newMockNamespace(ctrl, "b"), newMockNamespace(ctrl, "c")
 			tt.expect(a, b, c)
-			logger, logs := testlogger.NewObserved(t)
-			m := newManager(logger, []Namespace{
-				newNamespace(config.Namespace{Name: "a"}, a.cache, a.election),
-				newNamespace(config.Namespace{Name: "b"}, b.cache, b.election),
-				newNamespace(config.Namespace{Name: "c"}, c.cache, c.election),
-			})
+			m := newManager([]Namespace{a, b, c})
 
 			if err := m.Start(); tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
@@ -168,15 +129,14 @@ func TestStartStop(t *testing.T) {
 				require.NoError(t, err)
 				m.Stop()
 			}
-
-			var gotLogs []string
-			for _, entry := range logs.All() {
-				fields := entry.ContextMap()
-				gotLogs = append(gotLogs, fmt.Sprintf("%v: %v %v", entry.Level, fields["shard-namespace"], fields["lifecycle"]))
-			}
-			assert.Equal(t, tt.wantLogs, gotLogs)
 		})
 	}
+}
+
+func newMockNamespace(ctrl *gomock.Controller, name string) *MockNamespace {
+	ns := NewMockNamespace(ctrl)
+	ns.EXPECT().Name().Return(name).AnyTimes()
+	return ns
 }
 
 func TestNamespacesStopBeforeDispatcher(t *testing.T) {

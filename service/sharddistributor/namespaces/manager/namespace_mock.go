@@ -16,7 +16,6 @@ import (
 
 	cache "github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	config "github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	election "github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
 )
 
 // MockNamespace is a mock of Namespace interface.
@@ -71,20 +70,6 @@ func (mr *MockNamespaceMockRecorder) Config() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Config", reflect.TypeOf((*MockNamespace)(nil).Config))
 }
 
-// ElectionHandler mocks base method.
-func (m *MockNamespace) ElectionHandler() election.Handler {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ElectionHandler")
-	ret0, _ := ret[0].(election.Handler)
-	return ret0
-}
-
-// ElectionHandler indicates an expected call of ElectionHandler.
-func (mr *MockNamespaceMockRecorder) ElectionHandler() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ElectionHandler", reflect.TypeOf((*MockNamespace)(nil).ElectionHandler))
-}
-
 // Name mocks base method.
 func (m *MockNamespace) Name() string {
 	m.ctrl.T.Helper()
@@ -97,4 +82,30 @@ func (m *MockNamespace) Name() string {
 func (mr *MockNamespaceMockRecorder) Name() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Name", reflect.TypeOf((*MockNamespace)(nil).Name))
+}
+
+// Start mocks base method.
+func (m *MockNamespace) Start() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Start")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Start indicates an expected call of Start.
+func (mr *MockNamespaceMockRecorder) Start() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockNamespace)(nil).Start))
+}
+
+// Stop mocks base method.
+func (m *MockNamespace) Stop() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Stop")
+}
+
+// Stop indicates an expected call of Stop.
+func (mr *MockNamespaceMockRecorder) Stop() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stop", reflect.TypeOf((*MockNamespace)(nil).Stop))
 }

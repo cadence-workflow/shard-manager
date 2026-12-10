@@ -10,38 +10,48 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
 )
 
-type CadenceSuite struct {
-	*require.Assertions
-	suite.Suite
+func TestIsValidService(t *testing.T) {
+	tests := []struct {
+		service string
+		want    bool
+	}{
+		{service: "shard-distributor", want: true},
+		{service: "history", want: false},
+		{service: "matching", want: false},
+		{service: "frontend", want: false},
+		{service: "cadence-history", want: false},
+		{service: "cadence-matching", want: false},
+		{service: "cadence-frontend", want: false},
+		{service: "foobar", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.service, func(t *testing.T) {
+			assert.Equal(t, tt.want, isValidService(tt.service))
+		})
+	}
 }
 
-func TestCadenceSuite(t *testing.T) {
-	suite.Run(t, new(CadenceSuite))
-}
+func TestPath(t *testing.T) {
+	tests := []struct {
+		name string
+		dir  string
+		file string
+		want string
+	}{
+		{name: "relative path joins with dir", dir: "foo", file: "bar", want: "foo/bar"},
+		{name: "absolute path ignores dir", dir: "foo", file: "/bar", want: "/bar"},
+	}
 
-func (s *CadenceSuite) SetupTest() {
-	s.Assertions = require.New(s.T())
-}
-
-func (s *CadenceSuite) TestIsValidService() {
-	s.True(isValidService("shard-distributor"))
-	s.False(isValidService("history"))
-	s.False(isValidService("matching"))
-	s.False(isValidService("frontend"))
-	s.False(isValidService("cadence-history"))
-	s.False(isValidService("cadence-matching"))
-	s.False(isValidService("cadence-frontend"))
-	s.False(isValidService("foobar"))
-}
-
-func (s *CadenceSuite) TestPath() {
-	s.Equal("foo/bar", constructPathIfNeed("foo", "bar"))
-	s.Equal("/bar", constructPathIfNeed("foo", "/bar"))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, constructPathIfNeed(tt.dir, tt.file))
+		})
+	}
 }
 
 // MockFxApp implements fxAppInterface for testing

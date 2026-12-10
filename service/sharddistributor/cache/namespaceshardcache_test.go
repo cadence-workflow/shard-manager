@@ -293,16 +293,16 @@ func TestShardCache_replaceNamespaceState_skipsStaleRevision(t *testing.T) {
 
 // seedState applies a revision in which one executor owns one shard and that shard is
 // drained, which is the shape every caller here needs; replaceNamespaceState itself takes
-// four parallel maps.
+// a cachedNamespaceState.
 func seedState(c *shardCache, revision int64, executorID, shardID string) {
 	owner := &store.ShardOwner{ExecutorID: executorID, Metadata: map[string]string{}}
-	c.replaceNamespaceState(revision, revision,
-		map[string]*store.ShardOwner{shardID: owner},
-		map[*store.ShardOwner][]string{owner: {shardID}},
-		map[string]*store.ShardOwner{executorID: owner},
-		map[string]struct{}{shardID: {}},
-		nil,
-	)
+	c.replaceNamespaceState(cachedNamespaceState{
+		shardToExecutor:  map[string]*store.ShardOwner{shardID: owner},
+		executorToShards: map[*store.ShardOwner][]string{owner: {shardID}},
+		drainedShards:    map[string]struct{}{shardID: {}},
+		lastRevision:     revision,
+		assignmentRev:    revision,
+	}, nil, nil)
 }
 
 // assertShardDrained checks IsShardDrained without letting a cache miss reach the store; every
@@ -344,7 +344,7 @@ func TestShardCache_namespaceRefreshLoop_refreshesDrainedShards(t *testing.T) {
 	isDrained := func() bool {
 		tc.c.RLock()
 		defer tc.c.RUnlock()
-		_, drained := tc.c.drainedShards[shardID]
+		_, drained := tc.c.state.drainedShards[shardID]
 		return drained
 	}
 
@@ -513,7 +513,7 @@ func requireExecutorCached(t *testing.T, c *shardCache, executorID, shardID stri
 	require.Eventually(t, func() bool {
 		c.RLock()
 		defer c.RUnlock()
-		owner, ok := c.shardToExecutor[shardID]
+		owner, ok := c.state.shardToExecutor[shardID]
 		return ok && owner.ExecutorID == executorID
 	}, time.Second, time.Millisecond, "expected %s to reach the cache", executorID)
 }

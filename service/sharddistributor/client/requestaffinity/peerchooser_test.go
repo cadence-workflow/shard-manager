@@ -24,16 +24,18 @@ func TestPeerChooser_Choose(t *testing.T) {
 	tests := map[string]struct {
 		shardKey    string
 		shardNumErr error
+		metadata    map[string]string
 		ownerErr    error
 		wantAddress string
 		wantCode    yarpcerrors.Code
 	}{
 		// With 16 shards "user-1" hashes onto shard 12.
-		"routes to the owner": {shardKey: "user-1", wantAddress: "127.0.0.1:7953"},
-		"no shard key":        {wantCode: yarpcerrors.CodeInvalidArgument},
-		"no shard count":      {shardKey: "user-1", shardNumErr: spectatorclient.ErrNoShardNum, wantCode: yarpcerrors.CodeFailedPrecondition},
-		"drained shard":       {shardKey: "user-1", ownerErr: &types.ShardDrainedError{}, wantCode: yarpcerrors.CodeFailedPrecondition},
-		"owner lookup fails":  {shardKey: "user-1", ownerErr: assert.AnError, wantCode: yarpcerrors.CodeUnavailable},
+		"routes to the owner":  {shardKey: "user-1", metadata: withAddress, wantAddress: "127.0.0.1:7953"},
+		"no shard key":         {wantCode: yarpcerrors.CodeInvalidArgument},
+		"no shard count":       {shardKey: "user-1", shardNumErr: spectatorclient.ErrNoShardNum, wantCode: yarpcerrors.CodeFailedPrecondition},
+		"drained shard":        {shardKey: "user-1", ownerErr: &types.ShardDrainedError{}, wantCode: yarpcerrors.CodeFailedPrecondition},
+		"owner lookup fails":   {shardKey: "user-1", ownerErr: assert.AnError, wantCode: yarpcerrors.CodeUnavailable},
+		"owner has no address": {shardKey: "user-1", wantCode: yarpcerrors.CodeInternal},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -44,7 +46,7 @@ func TestPeerChooser_Choose(t *testing.T) {
 			spectator := spectatorclient.NewMockSpectator(gomock.NewController(t))
 			spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), tt.shardNumErr).MaxTimes(1)
 			spectator.EXPECT().GetShardOwner(gomock.Any(), "12").
-				Return(&spectatorclient.ShardOwner{Metadata: withAddress}, tt.ownerErr).MaxTimes(1)
+				Return(&spectatorclient.ShardOwner{Metadata: tt.metadata}, tt.ownerErr).MaxTimes(1)
 			chooser := NewPeerChooser(peerTransport, clock.NewMockedTimeSource(), time.Minute, zap.NewNop())
 			chooser.Spectator = KeySpectator{spectator}
 

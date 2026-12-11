@@ -1,7 +1,6 @@
 package store
 
 import (
-	"slices"
 	"time"
 
 	"github.com/cadence-workflow/shard-manager/common/types"
@@ -183,17 +182,6 @@ func (ns *NamespaceState) CountExecutorsByStatus() map[types.ExecutorStatus]int 
 	return counts
 }
 
-// ShardOwners flattens the per-executor assignments into a shardID -> executorID lookup
-func (ns *NamespaceState) ShardOwners() map[string]string {
-	owners := make(map[string]string)
-	for executorID, assigned := range ns.ShardAssignments {
-		for shardID := range assigned.AssignedShards {
-			owners[shardID] = executorID
-		}
-	}
-	return owners
-}
-
 func (ns *NamespaceState) IsShardDrained(shardID string) bool {
 	_, drained := ns.DrainedShards[shardID]
 	return drained
@@ -212,18 +200,6 @@ func (ns *NamespaceState) Executor(executorID string) (Executor, bool) {
 		return Executor{}, false
 	}
 	return ns.newExecutor(executorID, heartbeat), true
-}
-
-// AssignableExecutorIDs returns the IDs of the executors that may hold shards
-func (ns *NamespaceState) AssignableExecutorIDs(staleExecutors map[string]struct{}) []string {
-	var ids []string
-	for executorID, heartbeat := range ns.Executors {
-		if ns.newExecutor(executorID, heartbeat).IsAssignable(staleExecutors) {
-			ids = append(ids, executorID)
-		}
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 func (ns *NamespaceState) newExecutor(executorID string, heartbeat HeartbeatState) Executor {

@@ -86,112 +86,6 @@ func (c *Collection) GetIntProperty(key dynamicproperties.IntKey) dynamicpropert
 	}
 }
 
-// GetIntPropertyFilteredByDomain gets property with domain filter and asserts that it's an integer
-func (c *Collection) GetIntPropertyFilteredByDomain(key dynamicproperties.IntKey) dynamicproperties.IntPropertyFnWithDomainFilter {
-	return func(domain string) int {
-		filters := c.toFilterMap(dynamicproperties.DomainFilter(domain))
-		val, err := c.client.GetIntValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultInt()
-		}
-		return val
-	}
-}
-
-// GetIntPropertyFilteredByWorkflowType gets property with workflow type filter and asserts that it's an integer
-func (c *Collection) GetIntPropertyFilteredByWorkflowType(key dynamicproperties.IntKey) dynamicproperties.IntPropertyFnWithWorkflowTypeFilter {
-	return func(domainName string, workflowType string) int {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domainName),
-			dynamicproperties.WorkflowTypeFilter(workflowType),
-		)
-		val, err := c.client.GetIntValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultInt()
-		}
-		return val
-	}
-}
-
-// GetDurationPropertyFilteredByWorkflowType gets property with workflow type filter and asserts that it's a duration
-func (c *Collection) GetDurationPropertyFilteredByWorkflowType(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithWorkflowTypeFilter {
-	return func(domainName string, workflowType string) time.Duration {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domainName),
-			dynamicproperties.WorkflowTypeFilter(workflowType),
-		)
-		val, err := c.client.GetDurationValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultDuration()
-		}
-		return val
-	}
-}
-
-// GetIntPropertyFilteredByTaskListInfo gets property with taskListInfo as filters and asserts that it's an integer
-func (c *Collection) GetIntPropertyFilteredByTaskListInfo(key dynamicproperties.IntKey) dynamicproperties.IntPropertyFnWithTaskListInfoFilters {
-	return func(domain string, taskList string, taskType int) int {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domain),
-			dynamicproperties.TaskListFilter(taskList),
-			dynamicproperties.TaskTypeFilter(taskType),
-		)
-		val, err := c.client.GetIntValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultInt()
-		}
-		return val
-	}
-}
-
-// GetIntPropertyFilteredByShardID gets property with shardID as filter and asserts that it's an integer
-func (c *Collection) GetIntPropertyFilteredByShardID(key dynamicproperties.IntKey) dynamicproperties.IntPropertyFnWithShardIDFilter {
-	return func(shardID int) int {
-		filters := c.toFilterMap(dynamicproperties.ShardIDFilter(shardID))
-		val, err := c.client.GetIntValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultInt()
-		}
-		return val
-	}
-}
-
-// GetBoolPropertyFilteredByShardID gets property with shardID as filter and asserts that it's a bool
-func (c *Collection) GetBoolPropertyFilteredByShardID(key dynamicproperties.BoolKey) dynamicproperties.BoolPropertyFnWithShardIDFilter {
-	return func(shardID int) bool {
-		filters := c.toFilterMap(dynamicproperties.ShardIDFilter(shardID))
-		val, err := c.client.GetBoolValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultBool()
-		}
-		return val
-	}
-}
-
 // GetFloat64Property gets property and asserts that it's a float64
 func (c *Collection) GetFloat64Property(key dynamicproperties.FloatKey) dynamicproperties.FloatPropertyFn {
 	return func(opts ...dynamicproperties.FilterOption) float64 {
@@ -208,43 +102,7 @@ func (c *Collection) GetFloat64Property(key dynamicproperties.FloatKey) dynamicp
 	}
 }
 
-// GetFloat64PropertyFilteredByShardID gets property with shardID filter and asserts that it's a float64
-func (c *Collection) GetFloat64PropertyFilteredByShardID(key dynamicproperties.FloatKey) dynamicproperties.FloatPropertyFnWithShardIDFilter {
-	return func(shardID int) float64 {
-		filters := c.toFilterMap(dynamicproperties.ShardIDFilter(shardID))
-		val, err := c.client.GetFloatValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultFloat()
-		}
-		return val
-	}
-}
-
-// GetFloatPropertyFilteredByTaskListInfo gets property with taskListInfo as filters and asserts that it's a float64
-func (c *Collection) GetFloat64PropertyFilteredByTaskListInfo(key dynamicproperties.FloatKey) dynamicproperties.FloatPropertyFnWithTaskListInfoFilters {
-	return func(domain string, taskList string, taskType int) float64 {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domain),
-			dynamicproperties.TaskListFilter(taskList),
-			dynamicproperties.TaskTypeFilter(taskType),
-		)
-		val, err := c.client.GetFloatValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultFloat()
-		}
-		return val
-	}
-}
-
-// GetFloat64PropertyFilteredByNamespace gets property with domain filter and asserts that it's a float64
+// GetFloat64PropertyFilteredByNamespace gets property with namespace filter and asserts that it's a float64
 func (c *Collection) GetFloat64PropertyFilteredByNamespace(key dynamicproperties.FloatKey) dynamicproperties.Float64PropertyFnWithNamespaceFilters {
 	return func(namespace string) float64 {
 		filters := c.toFilterMap(dynamicproperties.NamespaceFilter(namespace))
@@ -276,78 +134,10 @@ func (c *Collection) GetDurationProperty(key dynamicproperties.DurationKey) dyna
 	}
 }
 
-// GetDurationPropertyFilteredByDomain gets property with domain filter and asserts that it's a duration
-func (c *Collection) GetDurationPropertyFilteredByDomain(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithDomainFilter {
-	return func(domain string) time.Duration {
-		filters := c.toFilterMap(dynamicproperties.DomainFilter(domain))
-		val, err := c.client.GetDurationValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultDuration()
-		}
-		return val
-	}
-}
-
-// GetDurationPropertyFilteredByDomainID gets property with domainID filter and asserts that it's a duration
-func (c *Collection) GetDurationPropertyFilteredByDomainID(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithDomainIDFilter {
-	return func(domainID string) time.Duration {
-		filters := c.toFilterMap(dynamicproperties.DomainIDFilter(domainID))
-		val, err := c.client.GetDurationValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultDuration()
-		}
-		return val
-	}
-}
-
 // GetDurationPropertyFilteredByNamespace gets property with namespace filter and asserts that it's a duration
 func (c *Collection) GetDurationPropertyFilteredByNamespace(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithNamespaceFilters {
 	return func(namespace string) time.Duration {
 		filters := c.toFilterMap(dynamicproperties.NamespaceFilter(namespace))
-		val, err := c.client.GetDurationValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultDuration()
-		}
-		return val
-	}
-}
-
-// GetDurationPropertyFilteredByTaskListInfo gets property with taskListInfo as filters and asserts that it's a duration
-func (c *Collection) GetDurationPropertyFilteredByTaskListInfo(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithTaskListInfoFilters {
-	return func(domain string, taskList string, taskType int) time.Duration {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domain),
-			dynamicproperties.TaskListFilter(taskList),
-			dynamicproperties.TaskTypeFilter(taskType),
-		)
-		val, err := c.client.GetDurationValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultDuration()
-		}
-		return val
-	}
-}
-
-// GetDurationPropertyFilteredByShardID gets property with shardID id as filter and asserts that it's a duration
-func (c *Collection) GetDurationPropertyFilteredByShardID(key dynamicproperties.DurationKey) dynamicproperties.DurationPropertyFnWithShardIDFilter {
-	return func(shardID int) time.Duration {
-		filters := c.toFilterMap(dynamicproperties.ShardIDFilter(shardID))
 		val, err := c.client.GetDurationValue(
 			key,
 			filters,
@@ -392,6 +182,22 @@ func (c *Collection) GetStringProperty(key dynamicproperties.StringKey) dynamicp
 	}
 }
 
+// GetStringPropertyFilteredByNamespace gets property with namespace filter and asserts that it's a string
+func (c *Collection) GetStringPropertyFilteredByNamespace(key dynamicproperties.StringKey) dynamicproperties.StringPropertyFnWithNamespaceFilters {
+	return func(namespace string) string {
+		filters := c.toFilterMap(dynamicproperties.NamespaceFilter(namespace))
+		val, err := c.client.GetStringValue(
+			key,
+			filters,
+		)
+		if err != nil {
+			c.logError(key, filters, err)
+			return key.DefaultString()
+		}
+		return val
+	}
+}
+
 // GetMapProperty gets property and asserts that it's a map
 func (c *Collection) GetMapProperty(key dynamicproperties.MapKey) dynamicproperties.MapPropertyFn {
 	return func(opts ...dynamicproperties.FilterOption) map[string]interface{} {
@@ -408,141 +214,7 @@ func (c *Collection) GetMapProperty(key dynamicproperties.MapKey) dynamicpropert
 	}
 }
 
-// GetMapPropertyFilteredByDomain gets property with domain filter and asserts that it's a map
-func (c *Collection) GetMapPropertyFilteredByDomain(key dynamicproperties.MapKey) dynamicproperties.MapPropertyFnWithDomainFilter {
-	return func(domain string) map[string]interface{} {
-		filters := c.toFilterMap(dynamicproperties.DomainFilter(domain))
-		val, err := c.client.GetMapValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultMap()
-		}
-		return val
-	}
-}
-
-// GetStringPropertyFilteredByDomain gets property with domain filter and asserts that it's a string
-func (c *Collection) GetStringPropertyFilteredByDomain(key dynamicproperties.StringKey) dynamicproperties.StringPropertyFnWithDomainFilter {
-	return func(domain string) string {
-		filters := c.toFilterMap(dynamicproperties.DomainFilter(domain))
-		val, err := c.client.GetStringValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultString()
-		}
-		return val
-	}
-}
-
-func (c *Collection) GetStringPropertyFilteredByTaskListInfo(key dynamicproperties.StringKey) dynamicproperties.StringPropertyFnWithTaskListInfoFilters {
-	return func(domain string, taskList string, taskType int) string {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domain),
-			dynamicproperties.TaskListFilter(taskList),
-			dynamicproperties.TaskTypeFilter(taskType),
-		)
-		val, err := c.client.GetStringValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultString()
-		}
-		return val
-	}
-}
-
-// GetStringPropertyFilteredByNamespace gets property with domain filter and asserts that it's a string
-func (c *Collection) GetStringPropertyFilteredByNamespace(key dynamicproperties.StringKey) dynamicproperties.StringPropertyFnWithNamespaceFilters {
-	return func(namespace string) string {
-		filters := c.toFilterMap(dynamicproperties.NamespaceFilter(namespace))
-		val, err := c.client.GetStringValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultString()
-		}
-		return val
-	}
-}
-
-// GetBoolPropertyFilteredByDomain gets property with domain filter and asserts that it's a bool
-func (c *Collection) GetBoolPropertyFilteredByDomain(key dynamicproperties.BoolKey) dynamicproperties.BoolPropertyFnWithDomainFilter {
-	return func(domain string) bool {
-		filters := c.toFilterMap(dynamicproperties.DomainFilter(domain))
-		val, err := c.client.GetBoolValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultBool()
-		}
-		return val
-	}
-}
-
-// GetBoolPropertyFilteredByDomainID gets property with domainID filter and asserts that it's a bool
-func (c *Collection) GetBoolPropertyFilteredByDomainID(key dynamicproperties.BoolKey) dynamicproperties.BoolPropertyFnWithDomainIDFilter {
-	return func(domainID string) bool {
-		filters := c.toFilterMap(dynamicproperties.DomainIDFilter(domainID))
-		val, err := c.client.GetBoolValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultBool()
-		}
-		return val
-	}
-}
-
-// GetBoolPropertyFilteredByDomainIDAndWorkflowID gets property with domainID and workflowID filters and asserts that it's a bool
-func (c *Collection) GetBoolPropertyFilteredByDomainIDAndWorkflowID(key dynamicproperties.BoolKey) dynamicproperties.BoolPropertyFnWithDomainIDAndWorkflowIDFilter {
-	return func(domainID string, workflowID string) bool {
-		filters := c.toFilterMap(dynamicproperties.DomainIDFilter(domainID), dynamicproperties.WorkflowIDFilter(workflowID))
-		val, err := c.client.GetBoolValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultBool()
-		}
-		return val
-	}
-}
-
-// GetBoolPropertyFilteredByTaskListInfo gets property with taskListInfo as filters and asserts that it's an bool
-func (c *Collection) GetBoolPropertyFilteredByTaskListInfo(key dynamicproperties.BoolKey) dynamicproperties.BoolPropertyFnWithTaskListInfoFilters {
-	return func(domain string, taskList string, taskType int) bool {
-		filters := c.toFilterMap(
-			dynamicproperties.DomainFilter(domain),
-			dynamicproperties.TaskListFilter(taskList),
-			dynamicproperties.TaskTypeFilter(taskType),
-		)
-		val, err := c.client.GetBoolValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultBool()
-		}
-		return val
-	}
-}
-
+// GetListProperty gets property and asserts that it's a slice
 func (c *Collection) GetListProperty(key dynamicproperties.ListKey) dynamicproperties.ListPropertyFn {
 	return func(opts ...dynamicproperties.FilterOption) []interface{} {
 		filters := c.toFilterMap(opts...)
@@ -553,21 +225,6 @@ func (c *Collection) GetListProperty(key dynamicproperties.ListKey) dynamicprope
 		if err != nil {
 			c.logError(key, filters, err)
 			return key.DefaultList()
-		}
-		return val
-	}
-}
-
-func (c *Collection) GetStringPropertyFilteredByRatelimitKey(key dynamicproperties.StringKey) dynamicproperties.StringPropertyWithRatelimitKeyFilter {
-	return func(ratelimitKey string) string {
-		filters := c.toFilterMap(dynamicproperties.RatelimitKeyFilter(ratelimitKey))
-		val, err := c.client.GetStringValue(
-			key,
-			filters,
-		)
-		if err != nil {
-			c.logError(key, filters, err)
-			return key.DefaultString()
 		}
 		return val
 	}

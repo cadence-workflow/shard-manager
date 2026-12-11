@@ -17,7 +17,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -158,7 +158,7 @@ func TestHeartbeat(t *testing.T) {
 		mockStore := store.NewMockStore(ctrl)
 		mockTimeSource := clock.NewMockedTimeSourceAt(now)
 		logger, logs := testlogger.NewObserved(t)
-		handler := NewExecutorHandler(logger, newTestExecutorNamespaces(), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NoopClient)
+		handler := NewExecutorHandler(logger, newTestExecutorNamespaces(t), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NoopClient)
 
 		const assignmentModRevision = int64(42)
 		reports := map[string]*types.ShardStatusReport{
@@ -781,17 +781,20 @@ func TestEmitShardAssignmentMetrics(t *testing.T) {
 	}
 }
 
-func newTestExecutorNamespaces() *namespaces.Registry {
-	return namespaces.MustNewRegistry(config.ShardDistribution{
+func newTestExecutorNamespaces(t *testing.T) *manager.Manager {
+	t.Helper()
+	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{{Name: "test-namespace", Type: config.NamespaceTypeFixed, ShardNum: 1}},
-	})
+	}
+	// The executor handler only checks that a namespace exists, so it needs no cache.
+	return newTestManager(t, cfg, nil)
 }
 
 func newTestExecutorHandler(t *testing.T, storage store.Store, timeSource clock.TimeSource) Executor {
 	t.Helper()
 	return NewExecutorHandler(
 		testlogger.New(t),
-		newTestExecutorNamespaces(),
+		newTestExecutorNamespaces(t),
 		storage,
 		timeSource,
 		newTestShardDistributorConfig(config.LoadBalancingModeNAIVE),

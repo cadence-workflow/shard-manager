@@ -124,27 +124,6 @@ func TestNamespaceState_Executor(t *testing.T) {
 	}
 }
 
-func TestNamespaceState_AssignableExecutors(t *testing.T) {
-	state := &NamespaceState{
-		Executors: map[string]HeartbeatState{
-			"exec-c":        {Status: types.ExecutorStatusACTIVE},
-			"exec-a":        {Status: types.ExecutorStatusACTIVE},
-			"exec-b":        {Status: types.ExecutorStatusACTIVE},
-			"draining":      {Status: types.ExecutorStatusDRAINING},
-			"stale":         {Status: types.ExecutorStatusACTIVE},
-			"host-a@uuid-1": {Status: types.ExecutorStatusACTIVE, HostMetadata: &types.HostMetadata{HostName: "host-a"}},
-		},
-		DrainedHosts: map[string]DrainedHost{"host-a": {Hostname: "host-a"}},
-	}
-
-	staleExecutors := map[string]struct{}{"stale": {}}
-
-	assignableExecutors := state.AssignableExecutors(staleExecutors)
-
-	expectedAssignableExecutors := map[string]struct{}{"exec-a": {}, "exec-b": {}, "exec-c": {}}
-	assert.Equal(t, expectedAssignableExecutors, assignableExecutors)
-}
-
 func TestExecutor_IsAssignable(t *testing.T) {
 	staleExecutors := map[string]struct{}{"stale": {}}
 

@@ -460,6 +460,37 @@ func TestCleanupStaleExecutors(t *testing.T) {
 	assert.Equal(t, map[string]struct{}{"exec-stale": {}, "exec-orphan": {}}, staleExecutors)
 }
 
+func TestClassifyExecutors(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+	now := mocks.timeSource.Now()
+
+	activeExecutorID := "exec-active"
+	drainingExecutorID := "exec-draining"
+	drainedHostExecutorID := "host-a@uuid-1"
+	staleExecutorID := "exec-stale"
+
+	namespaceState := &store.NamespaceState{
+		Executors: map[string]store.HeartbeatState{
+			activeExecutorID:   {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+			drainingExecutorID: {Status: types.ExecutorStatusDRAINING, LastHeartbeat: now},
+			drainedHostExecutorID: {
+				Status:        types.ExecutorStatusACTIVE,
+				LastHeartbeat: now,
+				HostMetadata:  &types.HostMetadata{HostName: "host-a"},
+			},
+			staleExecutorID: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now.Add(-_defaultHeartbeatTTL).Add(-time.Second)},
+		},
+		DrainedHosts: map[string]store.DrainedHost{"host-a": {Hostname: "host-a"}},
+	}
+
+	executors := processor.classifyExecutors(namespaceState)
+
+	assert.Equal(t, map[string]struct{}{activeExecutorID: {}}, executors.assignable)
+	assert.Equal(t, map[string]struct{}{drainingExecutorID: {}, drainedHostExecutorID: {}}, executors.nonAssignable)
+	assert.Equal(t, map[string]struct{}{staleExecutorID: {}}, executors.stale, "a stale executor is stale even when its status is active")
+}
+
 func TestCleanupStaleShardStats(t *testing.T) {
 	t.Run("stale shard stats are deleted", func(t *testing.T) {
 		mocks := setupProcessorTest(t)

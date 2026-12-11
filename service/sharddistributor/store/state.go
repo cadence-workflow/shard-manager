@@ -202,17 +202,6 @@ func (ns *NamespaceState) Executor(executorID string) (Executor, bool) {
 	return ns.newExecutor(executorID, heartbeat), true
 }
 
-// AssignableExecutors returns the executors that may hold shards.
-func (ns *NamespaceState) AssignableExecutors(staleExecutors map[string]struct{}) map[string]struct{} {
-	assignableExecutors := make(map[string]struct{})
-	for executorID, heartbeat := range ns.Executors {
-		if ns.newExecutor(executorID, heartbeat).IsAssignable(staleExecutors) {
-			assignableExecutors[executorID] = struct{}{}
-		}
-	}
-	return assignableExecutors
-}
-
 func (ns *NamespaceState) newExecutor(executorID string, heartbeat HeartbeatState) Executor {
 	hostname := heartbeat.Hostname()
 	return Executor{

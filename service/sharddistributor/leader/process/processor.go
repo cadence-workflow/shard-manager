@@ -74,6 +74,14 @@ type namespaceProcessor struct {
 	planner       *planner.Planner
 }
 
+// executorClassification puts each executor in exactly one class. A non-assignable executor still sends
+// heartbeats but may not hold shards. A stale executor has stopped sending heartbeats and gets deleted.
+type executorClassification struct {
+	assignable    map[string]struct{}
+	nonAssignable map[string]struct{}
+	stale         map[string]struct{}
+}
+
 // NewProcessorFactory creates a new processor factory
 func NewProcessorFactory(
 	logger log.Logger,
@@ -328,24 +336,24 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	}
 	p.emitNamespaceStateMetrics(namespaceState, metricsLoopScope)
 
-	assignableExecutors, staleExecutors := p.classifyExecutors(namespaceState)
-	if len(assignableExecutors) == 0 {
+	executors := p.classifyExecutors(namespaceState)
+	if len(executors.assignable) == 0 {
 		p.logger.Debug("No active executors found. Cannot assign shards.")
 		metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNoActiveExecutors, 1)
-		p.deleteStaleExecutors(ctx, staleExecutors)
+		p.deleteStaleExecutors(ctx, executors.stale)
 		return nil
 	}
 
 	storedDistribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
-	plan, err := p.planner.Plan(namespaceState, storedDistribution, assignableExecutors, metricsLoopScope)
+	plan, err := p.planner.Plan(namespaceState, storedDistribution, executors.assignable, metricsLoopScope)
 	if err != nil {
 		return err
 	}
-	p.emitPlanMetrics(namespaceState, assignableExecutors, plan, metricsLoopScope)
+	p.emitPlanMetrics(namespaceState, executors.assignable, plan, metricsLoopScope)
 	plannedDistribution := plan.Distribution
 
 	assignmentTime := p.timeSource.Now().UTC()
-	assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, plannedDistribution, staleExecutors, assignmentTime)
+	assignShardsRequest := p.buildAssignShardsRequest(namespaceState, storedDistribution, plannedDistribution, executors.stale, assignmentTime)
 	nothingToWrite := len(assignShardsRequest.ShardAssignments) == 0 && len(assignShardsRequest.ExecutorsToDelete) == 0
 	if nothingToWrite {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
@@ -353,10 +361,6 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	}
 
 	p.logger.Info("Applying new shard distribution.")
-	emptiedExecutorIDs := findEmptiedExecutors(assignShardsRequest, plannedDistribution)
-	if len(emptiedExecutorIDs) > 0 {
-		p.logger.Info("Emptying assignments of non-assignable executors", tag.ShardExecutors(emptiedExecutorIDs))
-	}
 	err = p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
 	if err != nil {
 		return fmt.Errorf("assign shards: %w", err)
@@ -375,17 +379,34 @@ func (p *namespaceProcessor) emitNamespaceStateMetrics(namespaceState *store.Nam
 	metricsLoopScope.UpdateGauge(metrics.ShardDistributorDrainedShards, float64(len(namespaceState.DrainedShards)))
 }
 
-func (p *namespaceProcessor) classifyExecutors(namespaceState *store.NamespaceState) (assignableExecutors, staleExecutors map[string]struct{}) {
-	staleExecutors = p.identifyStaleExecutors(namespaceState)
-	if len(staleExecutors) > 0 {
-		p.logger.Info("Identified stale executors for removal", tag.ShardExecutors(slices.Collect(maps.Keys(staleExecutors))))
+func (p *namespaceProcessor) classifyExecutors(namespaceState *store.NamespaceState) executorClassification {
+	executors := executorClassification{
+		assignable:    make(map[string]struct{}),
+		nonAssignable: make(map[string]struct{}),
+		stale:         p.identifyStaleExecutors(namespaceState),
+	}
+	for executorID := range namespaceState.Executors {
+		if _, isStale := executors.stale[executorID]; isStale {
+			continue
+		}
+		executor, _ := namespaceState.Executor(executorID)
+		if executor.IsAssignable(nil) {
+			executors.assignable[executorID] = struct{}{}
+		} else {
+			executors.nonAssignable[executorID] = struct{}{}
+		}
 	}
 
-	assignableExecutors = namespaceState.AssignableExecutors(staleExecutors)
-	if len(assignableExecutors) > 0 {
-		p.logger.Info("Active executors", tag.ShardExecutors(slices.Collect(maps.Keys(assignableExecutors))))
+	if len(executors.stale) > 0 {
+		p.logger.Info("Identified stale executors for removal", tag.ShardExecutors(slices.Collect(maps.Keys(executors.stale))))
 	}
-	return assignableExecutors, staleExecutors
+	if len(executors.assignable) > 0 {
+		p.logger.Info("Active executors", tag.ShardExecutors(slices.Collect(maps.Keys(executors.assignable))))
+	}
+	if len(executors.nonAssignable) > 0 {
+		p.logger.Info("Non-assignable executors", tag.ShardExecutors(slices.Collect(maps.Keys(executors.nonAssignable))))
+	}
+	return executors
 }
 
 // A failed delete is logged, and the next round tries again.
@@ -661,14 +682,4 @@ func shardsMatchPlan(storedShards map[string]*types.ShardAssignment, plannedShar
 		}
 	}
 	return true
-}
-
-func findEmptiedExecutors(request store.AssignShardsRequest, plannedDistribution *assignment.Distribution) []string {
-	var emptiedExecutorIDs []string
-	for executorID := range request.ShardAssignments {
-		if !plannedDistribution.HasExecutor(executorID) {
-			emptiedExecutorIDs = append(emptiedExecutorIDs, executorID)
-		}
-	}
-	return emptiedExecutorIDs
 }

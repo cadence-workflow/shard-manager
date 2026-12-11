@@ -1,190 +1,241 @@
 package backoff
 
 import (
-	"math/rand"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
 )
 
-type (
-	RetryPolicySuite struct {
-		*require.Assertions // override suite.Suite.Assertions with require.Assertions; this means that s.NotNil(nil) will stop the test, not merely log an error
-		suite.Suite
-	}
-)
+func TestNewRetrierPanicsOnNilInputs(t *testing.T) {
+	policy := NewExponentialRetryPolicy(time.Second)
+	timeSource := clock.NewMockedTimeSource()
 
-func TestRetryPolicySuite(t *testing.T) {
-	suite.Run(t, new(RetryPolicySuite))
+	assert.Panics(t, func() {
+		NewRetrier(nil, timeSource)
+	})
+	assert.Panics(t, func() {
+		NewRetrier(policy, nil)
+	})
 }
 
-func (s *RetryPolicySuite) SetupTest() {
-	rand.Seed(int64(time.Now().Nanosecond()))
-	s.Assertions = require.New(s.T()) // Have to define our overridden assertions in the test setup. If we did it earlier, s.T() will return nil
-}
-
-func (s *RetryPolicySuite) TestExponentialBackoff() {
-	policy := createPolicy(time.Second)
-	policy.SetMaximumInterval(10 * time.Second)
-
-	expectedResult := []time.Duration{1, 2, 4, 8, 10}
-	for i, d := range expectedResult {
-		expectedResult[i] = d * time.Second
+func TestExponentialRetryPolicySchedules(t *testing.T) {
+	tests := []struct {
+		name               string
+		buildPolicy        func() *ExponentialRetryPolicy
+		advanceClockByStep bool
+		expected           []time.Duration
+	}{
+		{
+			name: "exponential growth capped by maximum interval",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				p := createPolicy(time.Second)
+				p.SetMaximumInterval(10 * time.Second)
+				return p
+			},
+			expected: []time.Duration{
+				1 * time.Second,
+				2 * time.Second,
+				4 * time.Second,
+				8 * time.Second,
+				10 * time.Second,
+				10 * time.Second,
+				10 * time.Second,
+				10 * time.Second,
+				10 * time.Second,
+				10 * time.Second,
+			},
+		},
+		{
+			name: "constant delay when backoff coefficient is 1",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				p := createPolicy(2 * time.Second)
+				p.SetBackoffCoefficient(1.0)
+				return p
+			},
+			expected: []time.Duration{
+				2 * time.Second,
+				2 * time.Second,
+				2 * time.Second,
+				2 * time.Second,
+				2 * time.Second,
+			},
+		},
+		{
+			name: "stops after maximum attempts",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				p := createPolicy(time.Second)
+				p.SetMaximumAttempts(5)
+				return p
+			},
+			expected: []time.Duration{
+				1 * time.Second,
+				2 * time.Second,
+				4 * time.Second,
+				8 * time.Second,
+				16 * time.Second,
+				done,
+			},
+		},
+		{
+			name: "default publish retry policy with expiration",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				p := NewExponentialRetryPolicy(50 * time.Millisecond)
+				p.SetExpirationInterval(time.Minute)
+				p.SetMaximumInterval(10 * time.Second)
+				return p
+			},
+			advanceClockByStep: true,
+			expected: []time.Duration{
+				50 * time.Millisecond,
+				100 * time.Millisecond,
+				200 * time.Millisecond,
+				400 * time.Millisecond,
+				800 * time.Millisecond,
+				1600 * time.Millisecond,
+				3200 * time.Millisecond,
+				6400 * time.Millisecond,
+				10000 * time.Millisecond,
+				10000 * time.Millisecond,
+				10000 * time.Millisecond,
+				10000 * time.Millisecond,
+				7250 * time.Millisecond,
+				done,
+			},
+		},
+		{
+			name: "negative initial interval disallows retries",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				return createPolicy(-time.Second)
+			},
+			expected: []time.Duration{done},
+		},
 	}
 
-	r, _ := createRetrier(policy)
-	for _, expected := range expectedResult {
-		min, max := getNextBackoffRange(expected)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, timeSource := createRetrier(tt.buildPolicy())
+			for i, expected := range tt.expected {
+				next := r.NextBackOff()
+				if expected == done {
+					require.Equal(t, done, next, "step %d: expected backoff to be done", i)
+					continue
+				}
+
+				minDelay, maxDelay := getNextBackoffRange(expected)
+				require.GreaterOrEqual(t, next, minDelay, "step %d: NextBackOff too low", i)
+				require.Less(t, next, maxDelay, "step %d: NextBackOff too high", i)
+				if tt.advanceClockByStep {
+					timeSource.Advance(expected)
+				}
+			}
+		})
+	}
+}
+
+func TestExponentialRetryPolicyExpiration(t *testing.T) {
+	t.Run("elapsed past expiration interval returns done", func(t *testing.T) {
+		policy := createPolicy(2 * time.Second)
+		policy.SetExpirationInterval(5 * time.Minute)
+
+		r, timeSource := createRetrier(policy)
+		timeSource.Advance(6 * time.Minute)
+
+		assert.Equal(t, done, r.NextBackOff())
+	})
+
+	t.Run("remaining time clamps next backoff and stops once below initial interval", func(t *testing.T) {
+		policy := createPolicy(2 * time.Second)
+		policy.SetExpirationInterval(5 * time.Second)
+
+		r, timeSource := createRetrier(policy)
+
 		next := r.NextBackOff()
-		s.True(next >= min, "NextBackoff too low")
-		s.True(next < max, "NextBackoff too high")
-	}
-}
+		minDelay, maxDelay := getNextBackoffRange(2 * time.Second)
+		require.GreaterOrEqual(t, next, minDelay)
+		require.Less(t, next, maxDelay)
 
-func (s *RetryPolicySuite) TestNumberOfAttempts() {
-	policy := createPolicy(time.Second)
-	policy.SetMaximumAttempts(5)
-
-	r, _ := createRetrier(policy)
-	var next time.Duration
-	for i := 0; i < 6; i++ {
+		timeSource.Advance(2 * time.Second)
 		next = r.NextBackOff()
-	}
+		minDelay, maxDelay = getNextBackoffRange(3 * time.Second)
+		require.GreaterOrEqual(t, next, minDelay)
+		require.Less(t, next, maxDelay)
 
-	s.Equal(done, next)
+		// Remaining time is now 1s (< initialInterval 2s), so policy stops retrying.
+		timeSource.Advance(2 * time.Second)
+		assert.Equal(t, done, r.NextBackOff())
+	})
 }
 
-// Test to make sure relative maximum interval for each retry is honoured
-func (s *RetryPolicySuite) TestMaximumInterval() {
+func TestExponentialRetryPolicyLongRuns(t *testing.T) {
+	tests := []struct {
+		name        string
+		buildPolicy func() *ExponentialRetryPolicy
+	}{
+		{
+			name: "no max attempts with expiration and max interval",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				p := createPolicy(50 * time.Millisecond)
+				p.SetExpirationInterval(time.Minute)
+				p.SetMaximumInterval(10 * time.Second)
+				return p
+			},
+		},
+		{
+			name: "unbounded policy handles overflow without negative durations",
+			buildPolicy: func() *ExponentialRetryPolicy {
+				return createPolicy(50 * time.Millisecond)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, timeSource := createRetrier(tt.buildPolicy())
+			for i := 0; i < 100; i++ {
+				next := r.NextBackOff()
+				require.True(t, next > 0 || next == done, "unexpected retry duration: %v", next)
+				if next != done {
+					timeSource.Advance(next)
+				}
+			}
+		})
+	}
+}
+
+func TestRetrierReset(t *testing.T) {
 	policy := createPolicy(time.Second)
-	policy.SetMaximumInterval(10 * time.Second)
-
-	expectedResult := []time.Duration{1, 2, 4, 8, 10, 10, 10, 10, 10, 10}
-	for i, d := range expectedResult {
-		expectedResult[i] = d * time.Second
-	}
-
-	r, _ := createRetrier(policy)
-	for _, expected := range expectedResult {
-		min, max := getNextBackoffRange(expected)
-		next := r.NextBackOff()
-		s.True(next >= min, "NextBackoff too low")
-		s.True(next < max, "NextBackoff too high")
-	}
-}
-
-func (s *RetryPolicySuite) TestBackoffCoefficient() {
-	policy := createPolicy(2 * time.Second)
-	policy.SetBackoffCoefficient(1.0)
-
-	r, _ := createRetrier(policy)
-	min, max := getNextBackoffRange(2 * time.Second)
-	for i := 0; i < 10; i++ {
-		next := r.NextBackOff()
-		s.True(next >= min, "NextBackoff too low")
-		s.True(next < max, "NextBackoff too high")
-	}
-}
-
-func (s *RetryPolicySuite) TestExpirationInterval() {
-	policy := createPolicy(2 * time.Second)
-	policy.SetExpirationInterval(5 * time.Minute)
-
-	r, clock := createRetrier(policy)
-	clock.Advance(6 * time.Minute)
-	next := r.NextBackOff()
-
-	s.Equal(done, next)
-}
-
-func (s *RetryPolicySuite) TestExpirationOverflow() {
-	policy := createPolicy(2 * time.Second)
+	policy.SetMaximumAttempts(2)
 	policy.SetExpirationInterval(5 * time.Second)
 
-	r, clock := createRetrier(policy)
-	next := r.NextBackOff()
-	min, max := getNextBackoffRange(2 * time.Second)
-	s.True(next >= min, "NextBackoff too low")
-	s.True(next < max, "NextBackoff too high")
+	r, timeSource := createRetrier(policy)
 
-	clock.Advance(2 * time.Second)
+	first := r.NextBackOff()
+	minDelay, maxDelay := getNextBackoffRange(time.Second)
+	require.GreaterOrEqual(t, first, minDelay)
+	require.Less(t, first, maxDelay)
 
-	next = r.NextBackOff()
-	min, max = getNextBackoffRange(3 * time.Second)
-	s.True(next >= min, "NextBackoff too low")
-	s.True(next < max, "NextBackoff too high")
+	timeSource.Advance(2 * time.Second)
+	second := r.NextBackOff()
+	minDelay, maxDelay = getNextBackoffRange(2 * time.Second)
+	require.GreaterOrEqual(t, second, minDelay)
+	require.Less(t, second, maxDelay)
+
+	require.Equal(t, done, r.NextBackOff())
+
+	timeSource.Advance(10 * time.Second)
+	r.Reset()
+
+	afterReset := r.NextBackOff()
+	minDelay, maxDelay = getNextBackoffRange(time.Second)
+	require.GreaterOrEqual(t, afterReset, minDelay)
+	require.Less(t, afterReset, maxDelay)
 }
 
-func (s *RetryPolicySuite) TestDefaultPublishRetryPolicy() {
-	policy := NewExponentialRetryPolicy(50 * time.Millisecond)
-	policy.SetExpirationInterval(time.Minute)
-	policy.SetMaximumInterval(10 * time.Second)
-
-	r, clock := createRetrier(policy)
-	expectedResult := []time.Duration{
-		50 * time.Millisecond,
-		100 * time.Millisecond,
-		200 * time.Millisecond,
-		400 * time.Millisecond,
-		800 * time.Millisecond,
-		1600 * time.Millisecond,
-		3200 * time.Millisecond,
-		6400 * time.Millisecond,
-		10000 * time.Millisecond,
-		10000 * time.Millisecond,
-		10000 * time.Millisecond,
-		10000 * time.Millisecond,
-		6000 * time.Millisecond,
-		1250 * time.Millisecond,
-		done,
-	}
-
-	total := 0
-	for i, expected := range expectedResult {
-		next := r.NextBackOff()
-		total += int(next)
-		if expected == done {
-			s.Equal(done, next, "backoff not done yet!!!")
-		} else {
-			min, _ := getNextBackoffRange(expected)
-			s.True(next >= min, "iteration %d: NextBackoff too low: actual: %v, expected: %v", i, next, expected)
-			// s.True(next < max, "NextBackoff too high: actual: %v, expected: %v", next, expected)
-			clock.Advance(expected)
-		}
-	}
-}
-
-func (s *RetryPolicySuite) TestNoMaxAttempts() {
-	policy := createPolicy(50 * time.Millisecond)
-	policy.SetExpirationInterval(time.Minute)
-	policy.SetMaximumInterval(10 * time.Second)
-
-	r, clock := createRetrier(policy)
-	for i := 0; i < 100; i++ {
-		next := r.NextBackOff()
-		// print("Iter: ", i, ", Next Backoff: ", next.String(), "\n")
-		s.True(next > 0 || next == done, "Unexpected value for next retry duration: %v", next)
-		clock.Advance(next)
-	}
-}
-
-func (s *RetryPolicySuite) TestUnbounded() {
-	policy := createPolicy(50 * time.Millisecond)
-
-	r, clock := createRetrier(policy)
-	for i := 0; i < 100; i++ {
-		next := r.NextBackOff()
-		// print("Iter: ", i, ", Next Backoff: ", next.String(), "\n")
-		s.True(next > 0 || next == done, "Unexpected value for next retry duration: %v", next)
-		clock.Advance(next)
-	}
-}
-
-func (s *RetryPolicySuite) TestMultiPhasesRetryPolicy() {
+func TestMultiPhasesRetryPolicy(t *testing.T) {
 	firstPolicy := NewExponentialRetryPolicy(50 * time.Millisecond)
 	firstPolicy.SetMaximumAttempts(3)
 	secondPolicy := NewExponentialRetryPolicy(2 * time.Second)
@@ -192,7 +243,7 @@ func (s *RetryPolicySuite) TestMultiPhasesRetryPolicy() {
 	secondPolicy.SetExpirationInterval(5 * time.Minute)
 	policy := NewMultiPhasesRetryPolicy(firstPolicy, secondPolicy)
 
-	r, clock := createRetrier(policy)
+	r, timeSource := createRetrier(policy)
 	expectedResult := []time.Duration{
 		50 * time.Millisecond,
 		100 * time.Millisecond,
@@ -207,16 +258,18 @@ func (s *RetryPolicySuite) TestMultiPhasesRetryPolicy() {
 		45650 * time.Millisecond,
 		done,
 	}
-	for _, expected := range expectedResult {
+
+	for i, expected := range expectedResult {
 		next := r.NextBackOff()
 		if expected == done {
-			s.Equal(done, next, "backoff not done yet!!!")
-		} else {
-			min, max := getNextBackoffRange(expected)
-			s.True(next >= min, "NextBackoff too low: actual: %v, expected: %v", next, expected)
-			s.True(next < max, "NextBackoff too high: actual: %v, expected: %v", next, expected)
-			clock.Advance(expected)
+			require.Equal(t, done, next, "step %d: expected backoff to be done", i)
+			continue
 		}
+
+		minDelay, maxDelay := getNextBackoffRange(expected)
+		require.GreaterOrEqual(t, next, minDelay, "step %d: NextBackOff too low", i)
+		require.Less(t, next, maxDelay, "step %d: NextBackOff too high", i)
+		timeSource.Advance(expected)
 	}
 }
 
@@ -231,8 +284,8 @@ func createPolicy(initialInterval time.Duration) *ExponentialRetryPolicy {
 }
 
 func createRetrier(policy RetryPolicy) (Retrier, clock.MockedTimeSource) {
-	clock := clock.NewMockedTimeSourceAt(time.Time{})
-	return NewRetrier(policy, clock), clock
+	timeSource := clock.NewMockedTimeSourceAt(time.Time{})
+	return NewRetrier(policy, timeSource), timeSource
 }
 
 func getNextBackoffRange(duration time.Duration) (time.Duration, time.Duration) {

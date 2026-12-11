@@ -1,19 +1,16 @@
 package config
 
 import (
-	"io/ioutil"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 )
 
 type (
-	LoaderSuite struct {
-		*require.Assertions
-		suite.Suite
-	}
-
 	itemsConfig struct {
 		Item1 string `yaml:"item1"`
 		Item2 string `yaml:"item2"`
@@ -24,91 +21,75 @@ type (
 	}
 )
 
-func TestLoaderSuite(t *testing.T) {
-	suite.Run(t, new(LoaderSuite))
-}
-
-func (s *LoaderSuite) SetupTest() {
-	s.Assertions = require.New(s.T())
-}
-
-func (s *LoaderSuite) TestBaseYaml() {
-
-	dir := s.T().TempDir()
-
-	s.createFile(dir, "base.yaml", `
+func TestLoadBaseYaml(t *testing.T) {
+	dir := t.TempDir()
+	writeTestConfigFile(t, dir, "base.yaml", `
 items:
   item1: base1
   item2: base2`)
 
-	envs := []string{"", "prod"}
-	zones := []string{"", "us-east-1a"}
-
-	for _, env := range envs {
-		for _, zone := range zones {
-			var cfg testConfig
-			err := Load(env, dir, zone, &cfg)
-			s.Nil(err)
-			s.Equal("base1", cfg.Items.Item1)
-			s.Equal("base2", cfg.Items.Item2)
+	for _, env := range []string{"", "prod"} {
+		for _, zone := range []string{"", "us-east-1a"} {
+			t.Run(fmt.Sprintf("env=%s_zone=%s", env, zone), func(t *testing.T) {
+				var cfg testConfig
+				require.NoError(t, Load(env, dir, zone, &cfg))
+				assert.Equal(t, "base1", cfg.Items.Item1)
+				assert.Equal(t, "base2", cfg.Items.Item2)
+			})
 		}
 	}
 }
 
-func (s *LoaderSuite) TestHierarchy() {
+func TestLoadHierarchy(t *testing.T) {
+	dir := t.TempDir()
 
-	dir := s.T().TempDir()
-
-	s.createFile(dir, "base.yaml", `
+	writeTestConfigFile(t, dir, "base.yaml", `
 items:
   item1: base1
   item2: base2`)
-
-	s.createFile(dir, "development.yaml", `
+	writeTestConfigFile(t, dir, "development.yaml", `
 items:
   item1: development1`)
-
-	s.createFile(dir, "prod.yaml", `
+	writeTestConfigFile(t, dir, "prod.yaml", `
 items:
   item1: prod1`)
-
-	s.createFile(dir, "prod_dca.yaml", `
+	writeTestConfigFile(t, dir, "prod_dca.yaml", `
 items:
   item1: prod_dca1`)
 
-	testCases := []struct {
+	tests := []struct {
 		env   string
 		zone  string
 		item1 string
 		item2 string
 	}{
-		{"", "", "development1", "base2"},
-		{"", "dca", "development1", "base2"},
-		{"", "pdx", "development1", "base2"},
-		{"development", "", "development1", "base2"},
-		{"development", "dca", "development1", "base2"},
-		{"development", "pdx", "development1", "base2"},
-		{"prod", "", "prod1", "base2"},
-		{"prod", "dca", "prod_dca1", "base2"},
-		{"prod", "pdx", "prod1", "base2"},
+		{env: "", zone: "", item1: "development1", item2: "base2"},
+		{env: "", zone: "dca", item1: "development1", item2: "base2"},
+		{env: "", zone: "pdx", item1: "development1", item2: "base2"},
+		{env: "development", zone: "", item1: "development1", item2: "base2"},
+		{env: "development", zone: "dca", item1: "development1", item2: "base2"},
+		{env: "development", zone: "pdx", item1: "development1", item2: "base2"},
+		{env: "prod", zone: "", item1: "prod1", item2: "base2"},
+		{env: "prod", zone: "dca", item1: "prod_dca1", item2: "base2"},
+		{env: "prod", zone: "pdx", item1: "prod1", item2: "base2"},
 	}
 
-	for _, tc := range testCases {
-		var cfg testConfig
-		err := Load(tc.env, dir, tc.zone, &cfg)
-		s.Nil(err)
-		s.Equal(tc.item1, cfg.Items.Item1)
-		s.Equal(tc.item2, cfg.Items.Item2)
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("env=%s_zone=%s", tt.env, tt.zone), func(t *testing.T) {
+			var cfg testConfig
+			require.NoError(t, Load(tt.env, dir, tt.zone, &cfg))
+			assert.Equal(t, tt.item1, cfg.Items.Item1)
+			assert.Equal(t, tt.item2, cfg.Items.Item2)
+		})
 	}
 }
 
-func (s *LoaderSuite) TestInvalidPath() {
+func TestLoadInvalidPath(t *testing.T) {
 	var cfg testConfig
-	err := Load("prod", "", "", &cfg)
-	s.NotNil(err)
+	require.Error(t, Load("prod", "", "", &cfg))
 }
 
-func (s *LoaderSuite) createFile(dir string, file string, content string) {
-	err := ioutil.WriteFile(path(dir, file), []byte(content), fileMode)
-	s.Nil(err)
+func writeTestConfigFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 }

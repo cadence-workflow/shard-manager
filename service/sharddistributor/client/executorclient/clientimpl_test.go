@@ -96,6 +96,7 @@ func newTestExecutor(
 		"test-namespace",
 		"test-executor-id",
 		"test-hostname",
+		nil,
 		executor,
 		tally.NoopScope,
 		executor.heartBeatInterval,

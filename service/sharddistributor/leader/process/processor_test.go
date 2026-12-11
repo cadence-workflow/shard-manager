@@ -166,6 +166,33 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Assignments are written under the election guard, so a write from a server
+// that is no longer leader fails.
+func TestRebalanceShards_AssignShardsUsesElectionGuard(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+
+	now := mocks.timeSource.Now()
+	state := map[string]store.HeartbeatState{
+		"exec-1": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-2": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+	}
+	errNotLeader := errors.New("not the leader")
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
+	mocks.election.EXPECT().Guard().Return(store.GuardFunc(func(txn store.Txn) (store.Txn, error) {
+		return nil, errNotLeader
+	}))
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, _ store.AssignShardsRequest, guard store.GuardFunc) error {
+			_, err := guard(nil)
+			return err
+		},
+	)
+
+	err := processor.rebalanceShards(context.Background())
+	require.ErrorIs(t, err, errNotLeader)
+}
+
 func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)

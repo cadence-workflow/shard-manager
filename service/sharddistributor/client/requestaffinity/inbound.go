@@ -10,13 +10,12 @@ import (
 	"go.uber.org/yarpc/api/middleware"
 	"go.uber.org/yarpc/api/transport"
 
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/executorclient"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/requestaffinity/metricsconstants"
 )
 
-// ForwardedHeader carries how many times a request has been forwarded to its shard's owner.
-const ForwardedHeader = "x-shard-manager-forwarded"
+// forwardedHeader carries how many times a request has been forwarded to its shard's owner.
+const forwardedHeader = "x-shard-manager-forwarded"
 
 // maxForwards bounds how often a request is forwarded, so ownership moving meanwhile cannot make it loop.
 const maxForwards = 1
@@ -51,7 +50,7 @@ func (m *InboundMiddleware) route(ctx context.Context, req *transport.Request) (
 	}
 	owner, shardID, err := m.Spectator.GetShardOwnerByKey(ctx, req.ShardKey)
 	if err != nil {
-		return false, metricsconstants.RouteUnrouted
+		return false, metricsconstants.RouteOwnerLookupFailed
 	}
 
 	if owner.ExecutorID == m.Executor.GetExecutorID() {
@@ -71,9 +70,6 @@ func (m *InboundMiddleware) route(ctx context.Context, req *transport.Request) (
 	if n >= maxForwards {
 		return false, metricsconstants.RouteAlreadyForwarded
 	}
-	if owner.Metadata[clientcommon.GrpcAddressMetadataKey] == "" {
-		return false, metricsconstants.RouteNoAddress
-	}
 	return true, metricsconstants.RouteForwarded
 }
 
@@ -85,7 +81,7 @@ func (m *InboundMiddleware) forward(ctx context.Context, req *transport.Request,
 		return err
 	}
 	forwarded := *req
-	forwarded.Headers = transport.HeadersFromMap(req.Headers.Items()).With(ForwardedHeader, strconv.Itoa(n+1))
+	forwarded.Headers = transport.HeadersFromMap(req.Headers.Items()).With(forwardedHeader, strconv.Itoa(n+1))
 	res, err := m.Forwarder.Call(ctx, &forwarded)
 	if err != nil {
 		return err
@@ -107,13 +103,16 @@ func (m *InboundMiddleware) forward(ctx context.Context, req *transport.Request,
 
 // forwards returns how many times a request has been forwarded.
 func forwards(req *transport.Request) (int, error) {
-	value, ok := req.Headers.Get(ForwardedHeader)
+	value, ok := req.Headers.Get(forwardedHeader)
 	if !ok {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil {
-		return 0, fmt.Errorf("parse %s header: %w", ForwardedHeader, err)
+		return 0, fmt.Errorf("parse %s header: %w", forwardedHeader, err)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("%s header is negative: %d", forwardedHeader, n)
 	}
 	return n, nil
 }

@@ -88,26 +88,24 @@ func TestInboundMiddleware_ServesForwardedRequestHere(t *testing.T) {
 }
 
 func TestInboundMiddleware_Route(t *testing.T) {
-	withAddress := map[string]string{clientcommon.GrpcAddressMetadataKey: "127.0.0.1:7953"}
 	tests := map[string]struct {
 		shardKey    string
 		forwards    string // the forwarded header, if set
 		ownerErr    error
 		ownerID     string
-		metadata    map[string]string
 		processErr  error
 		wantForward bool
 		wantRoute   string
 		wantCounted bool
 	}{
-		"no shard key":            {wantRoute: metricsconstants.RouteNoShardKey},
-		"owner unknown":           {shardKey: "user-1", ownerErr: assert.AnError, wantRoute: metricsconstants.RouteUnrouted},
-		"owner":                   {shardKey: "user-1", ownerID: "self", wantRoute: metricsconstants.RouteOwner, wantCounted: true},
-		"owner without processor": {shardKey: "user-1", ownerID: "self", processErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerNotCounted},
-		"other owner":             {shardKey: "user-1", ownerID: "other", metadata: withAddress, wantForward: true, wantRoute: metricsconstants.RouteForwarded},
-		"other owner, forwarded":  {shardKey: "user-1", ownerID: "other", metadata: withAddress, forwards: "1", wantRoute: metricsconstants.RouteAlreadyForwarded},
-		"other owner, bad count":  {shardKey: "user-1", ownerID: "other", metadata: withAddress, forwards: "x", wantRoute: metricsconstants.RouteMalformedForward},
-		"other owner, no address": {shardKey: "user-1", ownerID: "other", wantRoute: metricsconstants.RouteNoAddress},
+		"no shard key":                {wantRoute: metricsconstants.RouteNoShardKey},
+		"owner unknown":               {shardKey: "user-1", ownerErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerLookupFailed},
+		"owner":                       {shardKey: "user-1", ownerID: "self", wantRoute: metricsconstants.RouteOwner, wantCounted: true},
+		"owner without processor":     {shardKey: "user-1", ownerID: "self", processErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerNotCounted},
+		"other owner":                 {shardKey: "user-1", ownerID: "other", wantForward: true, wantRoute: metricsconstants.RouteForwarded},
+		"other owner, forwarded":      {shardKey: "user-1", ownerID: "other", forwards: "1", wantRoute: metricsconstants.RouteAlreadyForwarded},
+		"other owner, bad count":      {shardKey: "user-1", ownerID: "other", forwards: "x", wantRoute: metricsconstants.RouteMalformedForward},
+		"other owner, negative count": {shardKey: "user-1", ownerID: "other", forwards: "-1", wantRoute: metricsconstants.RouteMalformedForward},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -117,14 +115,14 @@ func TestInboundMiddleware_Route(t *testing.T) {
 			spectator := spectatorclient.NewMockSpectator(ctrl)
 			spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), nil).AnyTimes()
 			spectator.EXPECT().GetShardOwner(gomock.Any(), "12").
-				Return(&spectatorclient.ShardOwner{ExecutorID: tt.ownerID, Metadata: tt.metadata}, tt.ownerErr).AnyTimes()
+				Return(&spectatorclient.ShardOwner{ExecutorID: tt.ownerID}, tt.ownerErr).AnyTimes()
 			executor := executorWithID(ctrl, "self")
 			executor.EXPECT().GetShardProcess(gomock.Any(), "12").Return(p, tt.processErr).AnyTimes()
 			m := &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor}
 
 			req := &transport.Request{ShardKey: tt.shardKey}
 			if tt.forwards != "" {
-				req.Headers = transport.NewHeaders().With(ForwardedHeader, tt.forwards)
+				req.Headers = transport.NewHeaders().With(forwardedHeader, tt.forwards)
 			}
 			forward, routeTag := m.route(context.Background(), req)
 			assert.Equal(t, tt.wantForward, forward)
@@ -202,7 +200,7 @@ func call(t *testing.T, to *host, body, forwards string) (*transport.Response, e
 	// Stands in for headers like tenancy and auth, which the owner must receive too.
 	headers := transport.NewHeaders().With("x-test", "kept")
 	if forwards != "" {
-		headers = headers.With(ForwardedHeader, forwards)
+		headers = headers.With(forwardedHeader, forwards)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -223,7 +221,7 @@ func received(host, forwards string) map[string]string {
 	return map[string]string{
 		"served-by":        host,
 		"x-test":           "kept",
-		ForwardedHeader:    forwards,
+		forwardedHeader:    forwards,
 		"caller":           "client",
 		"caller-procedure": "caller-procedure",
 		"shard-key":        "user-1",

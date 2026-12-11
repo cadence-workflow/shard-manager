@@ -353,6 +353,10 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	}
 
 	p.logger.Info("Applying new shard distribution.")
+	emptiedExecutorIDs := findEmptiedExecutors(assignShardsRequest, plannedDistribution)
+	if len(emptiedExecutorIDs) > 0 {
+		p.logger.Info("Emptying assignments of non-assignable executors", tag.ShardExecutors(emptiedExecutorIDs))
+	}
 	err = p.shardStore.AssignShards(ctx, p.namespaceCfg.Name, assignShardsRequest, p.election.Guard())
 	if err != nil {
 		return fmt.Errorf("assign shards: %w", err)
@@ -657,4 +661,14 @@ func shardsMatchPlan(storedShards map[string]*types.ShardAssignment, plannedShar
 		}
 	}
 	return true
+}
+
+func findEmptiedExecutors(request store.AssignShardsRequest, plannedDistribution *assignment.Distribution) []string {
+	var emptiedExecutorIDs []string
+	for executorID := range request.ShardAssignments {
+		if !plannedDistribution.HasExecutor(executorID) {
+			emptiedExecutorIDs = append(emptiedExecutorIDs, executorID)
+		}
+	}
+	return emptiedExecutorIDs
 }

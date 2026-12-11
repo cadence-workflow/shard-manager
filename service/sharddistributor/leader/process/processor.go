@@ -335,6 +335,9 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 		return fmt.Errorf("get state: %w", err)
 	}
 	p.emitNamespaceStateMetrics(namespaceState, metricsLoopScope)
+	if p.namespaceCfg.Type == config.NamespaceTypeRange {
+		return p.rebalanceRanges(ctx, namespaceState, metricsLoopScope)
+	}
 
 	executors := p.classifyExecutors(namespaceState)
 	if len(executors.assignable) == 0 {

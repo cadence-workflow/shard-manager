@@ -65,10 +65,9 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 	return true
 }
 
-// splitIntoSteps returns the steps, each changing at most maxChangedExecutors executors, that move
-// storedDistribution to plannedDistribution. executorsToRewrite and the executors the plan adds get an
-// assigned state even when none of their shards change, and a stale executor is deleted once it holds no
-// shards.
+// splitIntoSteps returns the steps that move storedDistribution to plannedDistribution, each changing at
+// most maxChangedExecutors executors. An executor is written when its shards change or when it is new. A
+// stale executor is deleted once it holds no shards.
 func splitIntoSteps(
 	storedDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,

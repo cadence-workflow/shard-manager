@@ -67,8 +67,9 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 }
 
 // splitIntoSteps returns the steps, each changing at most maxChangedExecutors executors, that move
-// storedDistribution to plannedDistribution. executorsToRewrite get an assigned state even when none of
-// their shards change, and a stale executor is deleted once it holds no shards. It returns an error when a
+// storedDistribution to plannedDistribution. executorsToRewrite and the executors the plan adds get an
+// assigned state even when none of their shards change, and a stale executor is deleted once it holds no
+// shards. It returns an error when a
 // shard change needs more executors than one step allows, since that change could never be written.
 func splitIntoSteps(
 	storedDistribution *assignment.Distribution,
@@ -78,7 +79,8 @@ func splitIntoSteps(
 	maxChangedExecutors int,
 ) ([]assignmentStep, error) {
 	currentDistribution := storedDistribution
-	remainingRewrites := maps.Clone(executorsToRewrite)
+	remainingRewrites := findAddedExecutors(storedDistribution, plannedDistribution)
+	maps.Copy(remainingRewrites, executorsToRewrite)
 	remainingStaleExecutors := maps.Clone(staleExecutors)
 
 	var steps []assignmentStep
@@ -156,6 +158,16 @@ func nextAssignmentStep(
 		executorsToDelete: executorsToDelete,
 	}
 	return step, skippedShardChanges
+}
+
+func findAddedExecutors(currentDistribution, plannedDistribution *assignment.Distribution) map[string]struct{} {
+	addedExecutors := make(map[string]struct{})
+	for _, executorID := range plannedDistribution.Executors() {
+		if !currentDistribution.HasExecutor(executorID) {
+			addedExecutors[executorID] = struct{}{}
+		}
+	}
+	return addedExecutors
 }
 
 func executorsWithoutShards(executorIDs map[string]struct{}, distribution *assignment.Distribution) map[string]struct{} {

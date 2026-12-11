@@ -352,7 +352,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	p.emitPlanMetrics(namespaceState, executors.assignable, plan, metricsLoopScope)
 	plannedDistribution := plan.Distribution
 
-	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, storedDistribution, plannedDistribution, executors.stale)
+	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, storedDistribution, executors.stale)
 	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
 	steps, err := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, executors.stale, maxChangedExecutors)
 	if err != nil {
@@ -472,14 +472,9 @@ func (p *namespaceProcessor) buildAssignShardsRequest(
 	assignedStates := make(map[string]store.AssignedState, len(step.executorsToWrite))
 	for _, executorID := range step.executorsToWrite {
 		shardsToWrite := step.distribution.ShardsOf(executorID)
-		assignedShardsMap := make(map[string]*types.ShardAssignment, len(shardsToWrite))
-		for _, shardID := range shardsToWrite {
-			assignedShardsMap[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		}
-
 		handoverStats := p.buildHandoverStats(namespaceState, storedDistribution, executorID, shardsToWrite)
 		assignedStates[executorID] = store.AssignedState{
-			AssignedShards:     assignedShardsMap,
+			AssignedShards:     assignedShardsOf(step.distribution, executorID),
 			LastUpdated:        assignmentTime,
 			ShardHandoverStats: handoverStats,
 		}
@@ -656,42 +651,37 @@ func findDrainedAssignedShards(namespaceState *store.NamespaceState, assignableE
 	return slices.Collect(maps.Keys(drainedAssignedShards))
 }
 
-// findExecutorsToRewrite returns the executors whose assigned state needs a write even when none of their
-// shards move, because it is missing, holds a shard that is not READY, or holds a shard the stored
-// distribution gives to another executor.
+// findExecutorsToRewrite returns the executors whose assigned state does not match the stored distribution.
 func findExecutorsToRewrite(
 	storedAssignedStates map[string]store.AssignedState,
 	storedDistribution *assignment.Distribution,
-	plannedDistribution *assignment.Distribution,
 	staleExecutors map[string]struct{},
 ) map[string]struct{} {
 	executorsToRewrite := make(map[string]struct{})
-	for _, executorID := range plannedDistribution.Executors() {
-		if _, hasAssignedState := storedAssignedStates[executorID]; !hasAssignedState {
-			executorsToRewrite[executorID] = struct{}{}
-		}
-	}
-
 	for executorID, assignedState := range storedAssignedStates {
 		// Stale executors are deleted once empty, which removes every shard they hold.
 		if _, isStale := staleExecutors[executorID]; isStale {
 			continue
 		}
-		// The stored distribution is built from these assigned states, so equal counts mean the same shards.
-		holdsShardOfAnotherExecutor := len(assignedState.AssignedShards) != storedDistribution.ShardCountOf(executorID)
-		if holdsShardOfAnotherExecutor || !allShardsReady(assignedState.AssignedShards) {
+		shardsInDistribution := assignedShardsOf(storedDistribution, executorID)
+		matchesDistribution := maps.EqualFunc(assignedState.AssignedShards, shardsInDistribution, sameAssignmentStatus)
+		if !matchesDistribution {
 			executorsToRewrite[executorID] = struct{}{}
 		}
 	}
 	return executorsToRewrite
 }
 
-// allShardsReady reports whether every shard has status READY, so the executor runs it.
-func allShardsReady(storedShards map[string]*types.ShardAssignment) bool {
-	for _, shardAssignment := range storedShards {
-		if shardAssignment.GetStatus() != types.AssignmentStatusREADY {
-			return false
-		}
+// assignedShardsOf returns the executor's shards in the distribution as assigned shards, each READY.
+func assignedShardsOf(distribution *assignment.Distribution, executorID string) map[string]*types.ShardAssignment {
+	shardIDs := distribution.ShardsOf(executorID)
+	assignedShards := make(map[string]*types.ShardAssignment, len(shardIDs))
+	for _, shardID := range shardIDs {
+		assignedShards[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
 	}
-	return true
+	return assignedShards
+}
+
+func sameAssignmentStatus(a, b *types.ShardAssignment) bool {
+	return a.GetStatus() == b.GetStatus()
 }

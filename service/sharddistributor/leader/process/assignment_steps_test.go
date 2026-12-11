@@ -214,6 +214,21 @@ func TestSplitIntoSteps(t *testing.T) {
 	})
 }
 
+func TestSplitIntoSteps_WritesExecutorsThePlanAdds(t *testing.T) {
+	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-a": {"shard-1"}})
+	plannedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+		"exec-a":   {"shard-1"},
+		"exec-new": nil,
+	})
+
+	steps, err := splitIntoSteps(storedDistribution, plannedDistribution, nil, nil, 10)
+	require.NoError(t, err)
+
+	require.Len(t, steps, 1)
+	assert.Equal(t, []string{"exec-new"}, steps[0].executorsToWrite, "the new executor should get an assigned state without shards")
+	assert.Empty(t, steps[0].executorsToDelete)
+}
+
 // writtenShards returns the sorted shards that the step writes for each executor it writes.
 func writtenShards(step assignmentStep) map[string][]string {
 	shardsByExecutor := make(map[string][]string, len(step.executorsToWrite))

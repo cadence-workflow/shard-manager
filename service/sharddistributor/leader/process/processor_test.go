@@ -1220,7 +1220,6 @@ func TestFindExecutorsToRewrite(t *testing.T) {
 	tests := []struct {
 		name                 string
 		storedAssignedStates map[string]store.AssignedState
-		plannedShards        map[string][]string
 		staleExecutors       map[string]struct{}
 
 		expectedExecutorsToRewrite map[string]struct{}
@@ -1228,31 +1227,21 @@ func TestFindExecutorsToRewrite(t *testing.T) {
 		{
 			name:                       "assigned state with only ready shards needs no rewrite",
 			storedAssignedStates:       map[string]store.AssignedState{"exec-1": assignedStateWithShards("shard-1")},
-			plannedShards:              map[string][]string{"exec-1": {"shard-1"}},
 			expectedExecutorsToRewrite: map[string]struct{}{},
 		},
 		{
 			name:                       "assigned state with a shard that is not ready is rewritten",
 			storedAssignedStates:       map[string]store.AssignedState{"exec-1": invalidAssignedState},
-			plannedShards:              map[string][]string{"exec-1": {"shard-1"}},
 			expectedExecutorsToRewrite: map[string]struct{}{"exec-1": {}},
-		},
-		{
-			name:                       "new executor gets an assigned state, also without shards",
-			storedAssignedStates:       map[string]store.AssignedState{},
-			plannedShards:              map[string][]string{"exec-new": {}},
-			expectedExecutorsToRewrite: map[string]struct{}{"exec-new": {}},
 		},
 		{
 			name:                       "executor missing from the plan with a shard that is not ready is rewritten",
 			storedAssignedStates:       map[string]store.AssignedState{"exec-draining": invalidAssignedState},
-			plannedShards:              map[string][]string{},
 			expectedExecutorsToRewrite: map[string]struct{}{"exec-draining": {}},
 		},
 		{
 			name:                       "stale executor is not rewritten",
 			storedAssignedStates:       map[string]store.AssignedState{"exec-stale": invalidAssignedState},
-			plannedShards:              map[string][]string{},
 			staleExecutors:             map[string]struct{}{"exec-stale": {}},
 			expectedExecutorsToRewrite: map[string]struct{}{},
 		},
@@ -1261,9 +1250,8 @@ func TestFindExecutorsToRewrite(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			storedDistribution := assignment.DistributionFromAssignedStates(tc.storedAssignedStates)
-			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
 
-			executorsToRewrite := findExecutorsToRewrite(tc.storedAssignedStates, storedDistribution, plannedDistribution, tc.staleExecutors)
+			executorsToRewrite := findExecutorsToRewrite(tc.storedAssignedStates, storedDistribution, tc.staleExecutors)
 
 			assert.Equal(t, tc.expectedExecutorsToRewrite, executorsToRewrite)
 		})
@@ -1279,14 +1267,12 @@ func TestFindExecutorsToRewrite_ExecutorHoldingAShardOfAnotherExecutor(t *testin
 		ownerID:       assignedStateWithShards(sharedShardID),
 		otherHolderID: assignedStateWithShards(sharedShardID, "shard-2"),
 	}
-	// Built by hand, so the test decides which executor the stored distribution gives the shared shard.
 	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 		ownerID:       {sharedShardID},
 		otherHolderID: {"shard-2"},
 	})
-	plannedDistribution := storedDistribution.Clone()
 
-	executorsToRewrite := findExecutorsToRewrite(storedAssignedStates, storedDistribution, plannedDistribution, nil)
+	executorsToRewrite := findExecutorsToRewrite(storedAssignedStates, storedDistribution, nil)
 
 	assert.Equal(t, map[string]struct{}{otherHolderID: {}}, executorsToRewrite)
 }

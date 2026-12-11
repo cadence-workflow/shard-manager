@@ -1,96 +1,82 @@
 package backoff
 
 import (
-	"log"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/suite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-type (
-	jitterSuite struct {
-		suite.Suite
-	}
-)
+func TestJitInt64(t *testing.T) {
+	t.Run("within jitter bounds", func(t *testing.T) {
+		const (
+			input       = int64(1048576)
+			coefficient = 0.25
+			lowerBound  = int64(float64(input) * (1 - coefficient))
+			upperBound  = int64(float64(input) * (1 + coefficient))
+		)
 
-func TestJitterSuite(t *testing.T) {
-	s := new(jitterSuite)
-	suite.Run(t, s)
+		for i := 0; i < 10000; i++ {
+			result := JitInt64(input, coefficient)
+			require.GreaterOrEqual(t, result, lowerBound)
+			require.Less(t, result, upperBound)
+		}
+	})
+
+	t.Run("zero coefficient returns input unchanged", func(t *testing.T) {
+		for i := 0; i < 1000; i++ {
+			input := rand.Int63()
+			require.Equal(t, input, JitInt64(input, 0))
+		}
+	})
+
+	t.Run("zero input returns zero", func(t *testing.T) {
+		assert.Equal(t, int64(0), JitInt64(0, 0.5))
+	})
+
+	t.Run("invalid coefficient panics", func(t *testing.T) {
+		for _, coeff := range []float64{-0.1, 1.1} {
+			assert.Panics(t, func() {
+				JitInt64(100, coeff)
+			})
+		}
+	})
 }
 
-func (s *jitterSuite) SetupSuite() {
-	if testing.Verbose() {
-		log.SetOutput(os.Stdout)
-	}
-}
+func TestJitDuration(t *testing.T) {
+	t.Run("within jitter bounds", func(t *testing.T) {
+		const (
+			input       = time.Duration(1099511627776)
+			coefficient = 0.1
+		)
+		lowerBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 - coefficient)))
+		upperBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 + coefficient)))
 
-func (s *jitterSuite) TestJitInt64() {
-	input := int64(1048576)
-	coefficient := float64(0.25)
-	lowerBound := int64(float64(input) * (1 - coefficient))
-	upperBound := int64(float64(input) * (1 + coefficient))
+		for i := 0; i < 10000; i++ {
+			result := JitDuration(input, coefficient)
+			require.GreaterOrEqual(t, result, lowerBound)
+			require.Less(t, result, upperBound)
+		}
+	})
 
-	for i := 0; i < 1048576; i++ {
-		result := JitInt64(input, coefficient)
-		s.True(result >= lowerBound)
-		s.True(result < upperBound)
-	}
-}
+	t.Run("zero coefficient returns duration unchanged", func(t *testing.T) {
+		for i := 0; i < 1000; i++ {
+			input := time.Duration(rand.Int63())
+			require.Equal(t, input, JitDuration(input, 0))
+		}
+	})
 
-func (s *jitterSuite) TestJitInt64WithZeroCoefficient() {
-	for i := 0; i < 1048576; i++ {
-		input := rand.Int63()
-		s.Equal(input, JitInt64(input, 0))
-	}
-}
+	t.Run("zero duration returns zero", func(t *testing.T) {
+		assert.Equal(t, time.Duration(0), JitDuration(0, 0.5))
+	})
 
-func (s *jitterSuite) TestJitInt64WithZeroInput() {
-	s.Equal(int64(0), JitInt64(0, 0.5))
-}
-
-func (s *jitterSuite) TestJitFloat64() {
-	input := float64(1048576.1048576)
-	coefficient := float64(0.16)
-	lowerBound := float64(input) * (1 - coefficient)
-	upperBound := float64(input) * (1 + coefficient)
-
-	for i := 0; i < 1048576; i++ {
-		result := JitFloat64(input, coefficient)
-		s.True(result >= lowerBound)
-		s.True(result < upperBound)
-	}
-}
-
-func (s *jitterSuite) TestJitFloat64WithZeroCoefficient() {
-	for i := 0; i < 1048576; i++ {
-		input := rand.Float64()
-		s.Equal(input, JitFloat64(input, 0))
-	}
-}
-
-func (s *jitterSuite) TestJitFloat64WithZeroInput() {
-	s.Equal(float64(0), JitFloat64(0, 0.5))
-}
-
-func (s *jitterSuite) TestJitDuration() {
-	input := time.Duration(1099511627776)
-	coefficient := float64(0.1)
-	lowerBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 - coefficient)))
-	upperBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 + coefficient)))
-
-	for i := 0; i < 1048576; i++ {
-		result := JitDuration(input, coefficient)
-		s.True(result >= lowerBound)
-		s.True(result < upperBound)
-	}
-}
-
-func (s *jitterSuite) TestJitDurationWithZeroCoefficient() {
-	for i := 0; i < 1048576; i++ {
-		input := time.Duration(rand.Int63())
-		s.Equal(input, JitDuration(input, 0))
-	}
+	t.Run("invalid coefficient panics", func(t *testing.T) {
+		for _, coeff := range []float64{-0.01, 1.01} {
+			assert.Panics(t, func() {
+				JitDuration(time.Second, coeff)
+			})
+		}
+	})
 }

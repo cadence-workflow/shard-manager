@@ -119,8 +119,8 @@ type AssignmentState struct {
 	// Key: ShardID
 	DrainedShards map[string]struct{}
 
-	// Ranges holds the stored ranges as read, unsorted.
-	// GetState leaves it empty. NewRangeCover sorts and validates it.
+	// Ranges holds the stored ranges as read, unsorted, without malformed entries.
+	// NewRangeCover sorts and validates it.
 	Ranges []*RangeAssignment
 
 	// Revision is the store revision the snapshot was read at. Readers that cache the

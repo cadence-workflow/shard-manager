@@ -74,9 +74,31 @@ func (s *executorStoreImpl) parseRangeKV(namespace string, kv *mvccpb.KeyValue) 
 	return assignment, nil
 }
 
-// TODO(range-cover): write the resulting cover in a single guarded
-// transaction after validating the full cover. Compare ModRevision for
-// existing ranges and respect the transaction op limit.
 func (s *executorStoreImpl) AssignRanges(ctx context.Context, namespace string, request store.AssignRangesRequest, guard store.GuardFunc) error {
-	return store.ErrRangeNotImplemented
+	ranges := request.Cover.Ranges()
+	if limit := s.MaxAssignShardsExecutors(); len(ranges) > limit {
+		return fmt.Errorf("%w: %d ranges, at most %d", store.ErrTooManyAssignmentChanges, len(ranges), limit)
+	}
+
+	ops := make([]clientv3.Op, 0, len(ranges)+1)
+	for _, assignment := range ranges {
+		if err := etcdkeys.ValidateRangeID(assignment.ID); err != nil {
+			return fmt.Errorf("assign ranges: %w", err)
+		}
+		payload, err := json.Marshal(etcdtypes.FromRangeAssignment(assignment))
+		if err != nil {
+			return fmt.Errorf("encode range %s: %w", assignment.ID, err)
+		}
+		ops = append(ops, clientv3.OpPut(etcdkeys.BuildRangeKey(s.prefix, namespace, assignment.ID), string(payload)))
+	}
+	ops = append(ops, s.touchAssignmentVersion(namespace))
+
+	txnResp, err := s.commitTxn(ctx, ops, guard)
+	if err != nil {
+		return fmt.Errorf("commit range assignments transaction: %w", err)
+	}
+	if !txnResp.Succeeded {
+		return fmt.Errorf("%w: transaction failed, leadership may have changed", store.ErrVersionConflict)
+	}
+	return nil
 }

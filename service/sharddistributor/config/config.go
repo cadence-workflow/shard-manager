@@ -55,8 +55,8 @@ type (
 
 	Namespace struct {
 		Name string `yaml:"name"`
-		Type string `yaml:"type"` // Type is the namespace type. Currently, the only supported type is "fixed".
-		// ShardNum is the number of shards in the namespace.
+		Type string `yaml:"type"` // Type is the namespace type. "fixed" or "range".
+		// ShardNum is the number of shards in a fixed namespace, and unset in a range namespace.
 		ShardNum int64 `yaml:"shardNum"`
 	}
 
@@ -90,7 +90,10 @@ type (
 	}
 )
 
-const NamespaceTypeFixed = "fixed"
+const (
+	NamespaceTypeFixed = "fixed"
+	NamespaceTypeRange = "range"
+)
 
 // NewConfig returns a new instance of Config
 func NewConfig(dc *dynamicconfig.Collection) *Config {

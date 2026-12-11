@@ -183,7 +183,6 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		logger:                params.Logger,
 		shardProcessorFactory: params.ShardProcessorFactory,
 		heartBeatInterval:     namespaceConfig.HeartBeatInterval,
-		ttlShard:              namespaceConfig.TTLShard,
 		namespace:             namespaceConfig.Namespace,
 		executorID:            executorID,
 		timeSource:            params.TimeSource,

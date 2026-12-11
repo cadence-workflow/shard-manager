@@ -11,7 +11,6 @@ const defaultPeerTTL = 2 * time.Minute
 type NamespaceConfig struct {
 	Namespace         string        `yaml:"namespace"`
 	HeartBeatInterval time.Duration `yaml:"heartbeat_interval"`
-	TTLShard          time.Duration `yaml:"ttl_shard"`  // time after which shards are stopped if they are not used
 	TTLReport         time.Duration `yaml:"ttl_report"` // time after which the shard report status (including load) needs to be updated
 }
 

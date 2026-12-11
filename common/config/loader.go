@@ -11,13 +11,13 @@ import (
 
 const (
 	// EnvKeyRoot the environment variable key for runtime root dir
-	EnvKeyRoot = "CADENCE_ROOT"
+	EnvKeyRoot = "SHARD_MANAGER_ROOT"
 	// EnvKeyConfigDir the environment variable key for config dir
-	EnvKeyConfigDir = "CADENCE_CONFIG_DIR"
+	EnvKeyConfigDir = "SHARD_MANAGER_CONFIG_DIR"
 	// EnvKeyEnvironment is the environment variable key for environment
-	EnvKeyEnvironment = "CADENCE_ENVIRONMENT"
+	EnvKeyEnvironment = "SHARD_MANAGER_ENVIRONMENT"
 	// EnvKeyAvailabilityZone is the environment variable key for AZ
-	EnvKeyAvailabilityZone = "CADENCE_AVAILABILTY_ZONE"
+	EnvKeyAvailabilityZone = "SHARD_MANAGER_AVAILABILITY_ZONE"
 )
 
 const (

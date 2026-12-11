@@ -17,8 +17,8 @@ import (
 )
 
 type Plan struct {
-	Distribution     *assignment.Distribution
-	ReassignedShards []string
+	Distribution         *assignment.Distribution
+	ShardsThatHadNoOwner []string
 }
 
 type Planner struct {
@@ -48,9 +48,12 @@ func (p *Planner) Plan(
 	assignableExecutorIDs := slices.Collect(maps.Keys(assignableExecutors))
 	assignableShardIDs := withoutDrainedShards(p.shardIDs, namespaceState.DrainedShards)
 
+	// Shards stay on executors that are assignable. Executors without shards get some from the others.
 	plannedDistribution := keepShardsOnAssignableExecutors(storedDistribution, assignableShardIDs, assignableExecutors)
+	plannedDistribution = stealShardsForEmptyExecutors(plannedDistribution)
+
+	// Shards without an owner are distributed round robin.
 	shardsWithoutOwner := findShardsWithoutOwner(plannedDistribution, assignableShardIDs)
-	plannedDistribution = fillEmptyExecutors(plannedDistribution)
 	roundRobinStart := rand.Intn(len(assignableExecutorIDs))
 	plannedDistribution = assignShardsWithoutOwner(plannedDistribution, shardsWithoutOwner, assignableExecutorIDs, roundRobinStart)
 
@@ -72,8 +75,8 @@ func (p *Planner) Plan(
 	}
 
 	plan := Plan{
-		Distribution:     plannedDistribution,
-		ReassignedShards: shardsWithoutOwner,
+		Distribution:         plannedDistribution,
+		ShardsThatHadNoOwner: shardsWithoutOwner,
 	}
 	return plan, nil
 }
@@ -110,10 +113,10 @@ func findShardsWithoutOwner(distribution *assignment.Distribution, shardIDs []st
 	return shardsWithoutOwner
 }
 
-// fillEmptyExecutors returns the distribution with shards taken from the executors that hold some and
-// given to the executors that hold none, so a new executor gets a share without waiting for load
-// balancing.
-func fillEmptyExecutors(distribution *assignment.Distribution) *assignment.Distribution {
+// stealShardsForEmptyExecutors returns the distribution with shards taken from the executors that hold
+// some and given to the executors that hold none, so a new executor gets a share without waiting for
+// load balancing.
+func stealShardsForEmptyExecutors(distribution *assignment.Distribution) *assignment.Distribution {
 	filledDistribution := distribution.Clone()
 
 	executors := distribution.Executors()
@@ -138,12 +141,12 @@ func fillEmptyExecutors(distribution *assignment.Distribution) *assignment.Distr
 	}
 
 	// We calculate the number of shards to assign each of the empty executors. The idea is to assume all current executors have
-	// the same number of shards `minShardsCurrentlyAssigned`. We use the minimum so when steeling we don't have to worry about
-	// steeling more shards that the executors have.
+	// the same number of shards `minShardsCurrentlyAssigned`. We use the minimum so when stealing we don't have to worry about
+	// stealing more shards that the executors have.
 	// We then calculate the total number of assumed shards `minShardsCurrentlyAssigned * len(executorsWithShards)` and divide it by the
 	// number of current executors. This gives us the number of shards per executor, thus the number of shards to assign to each of the
 	// empty executors.
-	numShardsToAssignEmptyExecutors := minShardsCurrentlyAssigned * len(executorsWithShards) / len(executors)
+	shardsPerEmptyExecutor := minShardsCurrentlyAssigned * len(executorsWithShards) / len(executors)
 
 	shardsLeftToGiveByExecutor := make(map[string][]string, len(executorsWithShards))
 	for _, executorID := range executorsWithShards {
@@ -151,13 +154,13 @@ func fillEmptyExecutors(distribution *assignment.Distribution) *assignment.Distr
 	}
 
 	stealRound := 0
-	for i := 0; i < numShardsToAssignEmptyExecutors; i++ {
+	for i := 0; i < shardsPerEmptyExecutor; i++ {
 		for _, emptyExecutor := range emptyExecutors {
-			executorToSteelFrom := executorsWithShards[stealRound%len(executorsWithShards)]
+			executorToStealFrom := executorsWithShards[stealRound%len(executorsWithShards)]
 			stealRound++
 
-			stolenShard := shardsLeftToGiveByExecutor[executorToSteelFrom][0]
-			shardsLeftToGiveByExecutor[executorToSteelFrom] = shardsLeftToGiveByExecutor[executorToSteelFrom][1:]
+			stolenShard := shardsLeftToGiveByExecutor[executorToStealFrom][0]
+			shardsLeftToGiveByExecutor[executorToStealFrom] = shardsLeftToGiveByExecutor[executorToStealFrom][1:]
 			filledDistribution.Assign(stolenShard, emptyExecutor)
 		}
 	}

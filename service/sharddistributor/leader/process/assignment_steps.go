@@ -22,6 +22,14 @@ type shardChange struct {
 	to      string
 }
 
+func (c shardChange) applyTo(distribution *assignment.Distribution) {
+	if c.to == "" {
+		distribution.Unassign(c.shardID)
+		return
+	}
+	distribution.Assign(c.shardID, c.to)
+}
+
 func (c shardChange) affectedExecutors() []string {
 	var affectedExecutors []string
 	if c.from != "" {
@@ -96,7 +104,8 @@ func splitIntoSteps(
 }
 
 // nextAssignmentStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors, and the number of shard changes left for a later step.
+// maxChangedExecutors, and the number of shard changes left for a later step. Shard changes get the budget
+// first, then executors to rewrite, then stale executors that hold no shards.
 func nextAssignmentStep(
 	currentDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
@@ -118,11 +127,7 @@ func nextAssignmentStep(
 			skippedShardChanges++
 			continue
 		}
-		if change.to == "" {
-			nextDistribution.Unassign(change.shardID)
-		} else {
-			nextDistribution.Assign(change.shardID, change.to)
-		}
+		change.applyTo(nextDistribution)
 	}
 
 	for executorID := range executorsToRewrite {
@@ -131,24 +136,36 @@ func nextAssignmentStep(
 		}
 	}
 
-	step := assignmentStep{distribution: nextDistribution}
-	deletedExecutors := make(map[string]struct{})
-	for executorID := range staleExecutors {
-		if nextDistribution.ShardCountOf(executorID) > 0 {
-			continue
-		}
-		if budget.tryMarkExecutorsChanged(executorID) {
-			step.executorsToDelete = append(step.executorsToDelete, executorID)
-			deletedExecutors[executorID] = struct{}{}
+	// A stale executor can only be deleted once it holds no shards, or its shards would lose their owner.
+	deletableExecutors := executorsWithoutShards(staleExecutors, nextDistribution)
+	for executorID := range deletableExecutors {
+		budget.tryMarkExecutorsChanged(executorID)
+	}
+
+	var executorsToWrite, executorsToDelete []string
+	for executorID := range budget.changedExecutors {
+		if _, deletable := deletableExecutors[executorID]; deletable {
+			executorsToDelete = append(executorsToDelete, executorID)
+		} else {
+			executorsToWrite = append(executorsToWrite, executorID)
 		}
 	}
-	for executorID := range budget.changedExecutors {
-		if _, deleted := deletedExecutors[executorID]; deleted {
-			continue
-		}
-		step.executorsToWrite = append(step.executorsToWrite, executorID)
+	step := assignmentStep{
+		distribution:      nextDistribution,
+		executorsToWrite:  executorsToWrite,
+		executorsToDelete: executorsToDelete,
 	}
 	return step, skippedShardChanges
+}
+
+func executorsWithoutShards(executorIDs map[string]struct{}, distribution *assignment.Distribution) map[string]struct{} {
+	withoutShards := make(map[string]struct{})
+	for executorID := range executorIDs {
+		if distribution.ShardCountOf(executorID) == 0 {
+			withoutShards[executorID] = struct{}{}
+		}
+	}
+	return withoutShards
 }
 
 // findShardChanges returns a change for every shard whose planned owner differs from its current owner.

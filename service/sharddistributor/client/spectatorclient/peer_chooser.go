@@ -2,17 +2,14 @@ package spectatorclient
 
 import (
 	"context"
-	"errors"
 
 	"go.uber.org/fx"
 	"go.uber.org/yarpc/api/peer"
 	"go.uber.org/yarpc/api/transport"
-	"go.uber.org/yarpc/pkg/lifecycle"
 	"go.uber.org/yarpc/yarpcerrors"
 	"go.uber.org/zap"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
-	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 )
 
@@ -38,10 +35,8 @@ type SpectatorPeerChooserInterface interface {
 //  5. Create/reuse peer for that address
 //  6. Return peer to YARPC for connection
 type SpectatorPeerChooser struct {
+	PeerChooserBase
 	spectators *Spectators
-	logger     *zap.Logger
-	peers      *clientcommon.PeerCache
-	once       *lifecycle.Once
 }
 
 type SpectatorPeerChooserParams struct {
@@ -57,26 +52,8 @@ func NewSpectatorPeerChooser(
 	params SpectatorPeerChooserParams,
 ) SpectatorPeerChooserInterface {
 	return &SpectatorPeerChooser{
-		logger: params.Logger,
-		peers:  clientcommon.NewPeerCache(params.Transport, params.TimeSource, params.Config.GetPeerTTL(), params.Logger),
-		once:   lifecycle.NewOnce(),
+		PeerChooserBase: NewPeerChooserBase(params.Transport, params.TimeSource, params.Config.GetPeerTTL(), params.Logger),
 	}
-}
-
-// Start satisfies the peer.Chooser interface. A stopped chooser does not start again.
-func (c *SpectatorPeerChooser) Start() error {
-	return c.once.Start(c.start)
-}
-
-// Stop satisfies the peer.Chooser interface. It returns once the eviction loop
-// has exited and every cached peer is released.
-func (c *SpectatorPeerChooser) Stop() error {
-	return c.once.Stop(c.stop)
-}
-
-// IsRunning satisfies the peer.Chooser interface
-func (c *SpectatorPeerChooser) IsRunning() bool {
-	return c.once.IsRunning()
 }
 
 // Choose returns a peer for the given shard key by:
@@ -109,42 +86,16 @@ func (c *SpectatorPeerChooser) Choose(ctx context.Context, req *transport.Reques
 	// Query spectator for shard owner
 	owner, err := spectator.GetShardOwner(ctx, req.ShardKey)
 	if err != nil {
-		// A drained shard has no peer to route to and retrying will not produce one,
-		// so it must not be reported as Unavailable, which callers retry.
-		var drainedErr *types.ShardDrainedError
-		if errors.As(err, &drainedErr) {
-			return nil, nil, yarpcerrors.FailedPreconditionErrorf("shard %s is drained in namespace %s", req.ShardKey, namespace)
-		}
-		return nil, nil, yarpcerrors.UnavailableErrorf("get shard owner for key %s: %v", req.ShardKey, err)
+		return nil, nil, ShardOwnerError(req.ShardKey, err)
 	}
 
-	// Extract GRPC address from owner metadata
-	grpcAddress, ok := owner.Metadata[clientcommon.GrpcAddressMetadataKey]
-	if !ok || grpcAddress == "" {
-		return nil, nil, yarpcerrors.InternalErrorf("no grpc_address in metadata for executor %s owning shard %s", owner.ExecutorID, req.ShardKey)
-	}
-
-	// Get peer for this address
-	p, err := c.peers.Get(grpcAddress)
+	p, err := c.PeerForOwner(owner, req.ShardKey)
 	if err != nil {
-		return nil, nil, yarpcerrors.InternalErrorf("get or create peer for address %s: %v", grpcAddress, err)
+		return nil, nil, err
 	}
-
 	return p, func(error) {}, nil
 }
 
 func (c *SpectatorPeerChooser) SetSpectators(spectators *Spectators) {
 	c.spectators = spectators
-}
-
-func (c *SpectatorPeerChooser) start() error {
-	c.logger.Info("Starting shard distributor peer chooser")
-	c.peers.Start()
-	return nil
-}
-
-func (c *SpectatorPeerChooser) stop() error {
-	c.logger.Info("Stopping shard distributor peer chooser")
-	c.peers.Stop()
-	return nil
 }

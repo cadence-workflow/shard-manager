@@ -24,7 +24,7 @@ RUN go mod download
 COPY . .
 RUN rm -fr .bin .build
 
-ENV CADENCE_RELEASE_VERSION=$RELEASE_VERSION
+ENV SHARD_MANAGER_RELEASE_VERSION=$RELEASE_VERSION
 
 # don't do anything fancy, just build.  must be run separately, before building things.
 RUN make .just-build

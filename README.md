@@ -21,7 +21,9 @@ distributed across the executors of that namespace.
 
 Rebalancing is pluggable per namespace via the `naive` or `greedy` load balancer,
 tunable through dynamic config. See [Greedy load balancing](docs/greedy-load-balancing.md)
-for setup, configuration, tuning, and trade-offs.
+for setup, configuration, tuning, and trade-offs. See
+[Architecture overview](docs/architecture-overview.md) for how Shard Manager, the
+executor and spectator clients, and etcd fit together.
 
 ## Getting Started
 

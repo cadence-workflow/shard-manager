@@ -10,54 +10,50 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
 const minShardSmoothedLoadForMove = 0.01
 
 type moveCandidate struct {
-	shardID         string
-	smoothedLoad    float64
-	from            string
-	to              string
-	assignmentIndex int
+	shardID      string
+	smoothedLoad float64
+	from         string
+	to           string
 }
 
-// PlanRebalance returns planned shard moves for the current assignment state.
+// PlanRebalance returns shard moves that balance the load of the distribution. It does not change the
+// distribution.
 func PlanRebalance(
 	cfg config.LoadBalancingGreedyConfig,
 	namespace string,
 	namespaceState *store.NamespaceState,
-	currentAssignments map[string][]string,
+	distribution *assignment.Distribution,
 	now time.Time,
 	logger log.Logger,
 	metricsScope metrics.Scope,
-) ([]plan.Move, error) {
+) ([]assignment.Move, error) {
 	now = now.UTC()
-	workingAssignments := cloneAssignments(currentAssignments)
-	loads, meanLoad, ok := computeExecutorLoads(workingAssignments, namespaceState)
+	workingDistribution := distribution.Clone()
+	loads, meanLoad, ok := computeExecutorLoads(workingDistribution, namespaceState)
 	if !ok {
 		return nil, nil
 	}
 
-	totalShards := 0
-	for _, shards := range currentAssignments {
-		totalShards += len(shards)
-	}
-	moveBudget := computeMoveBudget(totalShards, cfg.MoveBudgetProportion(namespace))
+	moveBudget := computeMoveBudget(distribution.AssignedShardCount(), cfg.MoveBudgetProportion(namespace))
 	if moveBudget <= 0 {
 		return nil, nil
 	}
-	moves := make([]plan.Move, 0, moveBudget)
+	moves := make([]assignment.Move, 0, moveBudget)
 	movedShards := make(map[string]struct{})
 	movedReportedLoad := 0.0
 
 	// Plan multiple moves per cycle (within budget), recomputing eligibility after each move.
 	// Stop early once sources/destinations are empty, i.e. imbalance is within hysteresis bands.
 	for moveBudget > 0 {
-		candidate, moved, err := planAndApplyNextMove(cfg, namespace, namespaceState, workingAssignments, loads, meanLoad, movedShards, now)
+		candidate, moved, err := planAndApplyNextMove(cfg, namespace, namespaceState, workingDistribution, loads, meanLoad, movedShards, now)
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +61,7 @@ func PlanRebalance(
 			break
 		}
 
-		move := plan.Move{
+		move := assignment.Move{
 			ShardID: candidate.shardID,
 			From:    candidate.from,
 			To:      candidate.to,
@@ -86,34 +82,25 @@ func PlanRebalance(
 	return moves, nil
 }
 
-func cloneAssignments(assignments map[string][]string) map[string][]string {
-	cloned := make(map[string][]string, len(assignments))
-	for executorID, shardIDs := range assignments {
-		clonedShards := make([]string, len(shardIDs))
-		copy(clonedShards, shardIDs)
-		cloned[executorID] = clonedShards
-	}
-	return cloned
-}
-
-func computeExecutorLoads(currentAssignments map[string][]string, state *store.NamespaceState) (map[string]float64, float64, bool) {
-	if len(currentAssignments) == 0 {
+func computeExecutorLoads(distribution *assignment.Distribution, state *store.NamespaceState) (map[string]float64, float64, bool) {
+	executorIDs := distribution.Executors()
+	if len(executorIDs) == 0 {
 		return nil, 0, false
 	}
 
-	averageMeasured := averageMeasuredShardLoad(currentAssignments, state.ShardStats)
-	loads := make(map[string]float64, len(currentAssignments))
+	averageMeasured := averageMeasuredShardLoad(distribution, state.ShardStats)
+	loads := make(map[string]float64, len(executorIDs))
 	total := 0.0
-	for executorID, shards := range currentAssignments {
+	for _, executorID := range executorIDs {
 		loads[executorID] = 0
-		for _, shardID := range shards {
+		for _, shardID := range distribution.ShardsOf(executorID) {
 			load := effectiveShardLoad(shardID, state.ShardStats, averageMeasured)
 			loads[executorID] += load
 			total += load
 		}
 	}
 
-	mean := total / float64(len(currentAssignments))
+	mean := total / float64(len(executorIDs))
 	return loads, mean, true
 }
 
@@ -132,7 +119,7 @@ func planAndApplyNextMove(
 	cfg config.LoadBalancingGreedyConfig,
 	namespace string,
 	namespaceState *store.NamespaceState,
-	workingAssignments map[string][]string,
+	workingDistribution *assignment.Distribution,
 	loads map[string]float64,
 	meanLoad float64,
 	movedShards map[string]struct{},
@@ -151,7 +138,7 @@ func planAndApplyNextMove(
 
 	destinationExecutor, ok := selectDestinationExecutor(
 		destinationExecutors,
-		workingAssignments,
+		workingDistribution,
 		namespaceState,
 		loads,
 		meanLoad,
@@ -164,7 +151,7 @@ func planAndApplyNextMove(
 	candidate, found := findNextMoveCandidate(
 		sourceExecutors,
 		destinationExecutor,
-		workingAssignments,
+		workingDistribution,
 		namespaceState.ShardStats,
 		loads,
 		movedShards,
@@ -175,7 +162,8 @@ func planAndApplyNextMove(
 		return moveCandidate{}, false, nil
 	}
 
-	if err := applyMoveCandidate(workingAssignments, candidate); err != nil {
+	move := assignment.Move{ShardID: candidate.shardID, From: candidate.from, To: candidate.to}
+	if err := workingDistribution.ApplyMove(move); err != nil {
 		return moveCandidate{}, false, err
 	}
 
@@ -190,7 +178,7 @@ func planAndApplyNextMove(
 // only when the namespace is severely imbalanced.
 func selectDestinationExecutor(
 	destinationExecutors []string,
-	workingAssignments map[string][]string,
+	workingDistribution *assignment.Distribution,
 	namespaceState *store.NamespaceState,
 	loads map[string]float64,
 	meanLoad float64,
@@ -200,8 +188,9 @@ func selectDestinationExecutor(
 		if !isSevereImbalance(loads, meanLoad, severeImbalanceRatio) {
 			return "", false
 		}
-		allAssignableExecutors := make([]string, 0, len(workingAssignments))
-		for executorID := range workingAssignments {
+		executorIDs := workingDistribution.Executors()
+		allAssignableExecutors := make([]string, 0, len(executorIDs))
+		for _, executorID := range executorIDs {
 			if isAssignable(namespaceState, executorID) {
 				allAssignableExecutors = append(allAssignableExecutors, executorID)
 			}
@@ -220,7 +209,7 @@ func selectDestinationExecutor(
 func findNextMoveCandidate(
 	sourceExecutors []string,
 	destinationExecutor string,
-	workingAssignments map[string][]string,
+	workingDistribution *assignment.Distribution,
 	shardStats map[string]store.ShardStatistics,
 	loads map[string]float64,
 	movedShards map[string]struct{},
@@ -233,7 +222,7 @@ func findNextMoveCandidate(
 			continue
 		}
 		candidate, found := findBestShardForMove(
-			workingAssignments,
+			workingDistribution,
 			shardStats,
 			sourceExecutor,
 			destinationExecutor,
@@ -319,7 +308,7 @@ func sortByDescendingLoad(executors []string, executorLoads map[string]float64) 
 }
 
 func findBestShardForMove(
-	currentAssignments map[string][]string,
+	workingDistribution *assignment.Distribution,
 	shardStats map[string]store.ShardStatistics,
 	source string,
 	destination string,
@@ -333,7 +322,7 @@ func findBestShardForMove(
 
 	var bestCandidate moveCandidate
 	bestBenefit := 0.0
-	for i, shard := range currentAssignments[source] {
+	for _, shard := range workingDistribution.ShardsOf(source) {
 		if _, ok := movedShards[shard]; ok {
 			continue
 		}
@@ -358,11 +347,10 @@ func findBestShardForMove(
 		if benefit > bestBenefit {
 			bestBenefit = benefit
 			bestCandidate = moveCandidate{
-				shardID:         shard,
-				smoothedLoad:    load,
-				from:            source,
-				to:              destination,
-				assignmentIndex: i,
+				shardID:      shard,
+				smoothedLoad: load,
+				from:         source,
+				to:           destination,
 			}
 		}
 	}
@@ -381,21 +369,6 @@ func computeBenefitOfMove(sourceLoad, destLoad, shardLoad float64) float64 {
 	return squaredLoadBeforeMove - squaredLoadAfterMove
 }
 
-// applyMoveCandidate applies a planned move to the in-memory assignment state.
-func applyMoveCandidate(currentAssignments map[string][]string, candidate moveCandidate) error {
-	if candidate.assignmentIndex < 0 || candidate.assignmentIndex >= len(currentAssignments[candidate.from]) {
-		return fmt.Errorf("candidate assignment index out of range for shard %s on source executor %s", candidate.shardID, candidate.from)
-	}
-	if currentAssignments[candidate.from][candidate.assignmentIndex] != candidate.shardID {
-		return fmt.Errorf("candidate assignment index mismatch for shard %s on source executor %s", candidate.shardID, candidate.from)
-	}
-
-	currentAssignments[candidate.from][candidate.assignmentIndex] = currentAssignments[candidate.from][len(currentAssignments[candidate.from])-1]
-	currentAssignments[candidate.from] = currentAssignments[candidate.from][:len(currentAssignments[candidate.from])-1]
-	currentAssignments[candidate.to] = append(currentAssignments[candidate.to], candidate.shardID)
-	return nil
-}
-
 func updateExecutorLoadsAfterMove(
 	source string,
 	destination string,
@@ -406,7 +379,7 @@ func updateExecutorLoadsAfterMove(
 	executorLoads[destination] += shardLoad
 }
 
-func logGreedyMove(logger log.Logger, loads map[string]float64, move plan.Move, shardLoad float64) {
+func logGreedyMove(logger log.Logger, loads map[string]float64, move assignment.Move, shardLoad float64) {
 	sourceLoadBefore := loads[move.From] + shardLoad
 	destinationLoadBefore := loads[move.To] - shardLoad
 	logger.Info("Greedy load-based shard move",

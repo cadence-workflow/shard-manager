@@ -24,8 +24,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -164,6 +164,33 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 
 	err := processor.rebalanceShards(context.Background())
 	require.NoError(t, err)
+}
+
+// Assignments are written under the election guard, so a write from a server
+// that is no longer leader fails.
+func TestRebalanceShards_AssignShardsUsesElectionGuard(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+
+	now := mocks.timeSource.Now()
+	state := map[string]store.HeartbeatState{
+		"exec-1": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+		"exec-2": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+	}
+	errNotLeader := errors.New("not the leader")
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
+	mocks.election.EXPECT().Guard().Return(store.GuardFunc(func(txn store.Txn) (store.Txn, error) {
+		return nil, errNotLeader
+	}))
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, _ store.AssignShardsRequest, guard store.GuardFunc) error {
+			_, err := guard(nil)
+			return err
+		},
+	)
+
+	err := processor.rebalanceShards(context.Background())
+	require.ErrorIs(t, err, errNotLeader)
 }
 
 func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
@@ -1011,7 +1038,7 @@ func TestApplyMoves(t *testing.T) {
 	cases := []struct {
 		name           string
 		assignments    map[string][]string
-		moves          []plan.Move
+		moves          []assignment.Move
 		expected       map[string][]string
 		expectError    bool
 		expectedErrMsg string
@@ -1022,7 +1049,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1", "shard-2"},
 				"exec-b": {"shard-3"},
 			},
-			moves: []plan.Move{{ShardID: "shard-1", From: "exec-a", To: "exec-b"}},
+			moves: []assignment.Move{{ShardID: "shard-1", From: "exec-a", To: "exec-b"}},
 			expected: map[string][]string{
 				"exec-a": {"shard-2"},
 				"exec-b": {"shard-3", "shard-1"},
@@ -1034,7 +1061,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1", "shard-2"},
 				"exec-b": {"shard-3", "shard-4"},
 			},
-			moves: []plan.Move{
+			moves: []assignment.Move{
 				{ShardID: "shard-1", From: "exec-a", To: "exec-b"},
 				{ShardID: "shard-3", From: "exec-b", To: "exec-a"},
 			},
@@ -1050,7 +1077,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
 			},
-			moves: []plan.Move{},
+			moves: []assignment.Move{},
 			expected: map[string][]string{
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
@@ -1062,7 +1089,7 @@ func TestApplyMoves(t *testing.T) {
 				"exec-a": {"shard-1"},
 				"exec-b": {"shard-2"},
 			},
-			moves:          []plan.Move{{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}},
+			moves:          []assignment.Move{{ShardID: "shard-missing", From: "exec-a", To: "exec-b"}},
 			expectError:    true,
 			expectedErrMsg: "shard shard-missing not found in source executor exec-a",
 		},

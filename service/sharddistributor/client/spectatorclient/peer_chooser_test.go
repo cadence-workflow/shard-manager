@@ -21,9 +21,7 @@ import (
 )
 
 func TestSpectatorPeerChooser_Choose_MissingShardKey(t *testing.T) {
-	chooser := &SpectatorPeerChooser{
-		logger: zap.NewNop(),
-	}
+	chooser := &SpectatorPeerChooser{}
 
 	req := &transport.Request{
 		ShardKey: "",
@@ -39,9 +37,7 @@ func TestSpectatorPeerChooser_Choose_MissingShardKey(t *testing.T) {
 }
 
 func TestSpectatorPeerChooser_Choose_MissingNamespaceHeader(t *testing.T) {
-	chooser := &SpectatorPeerChooser{
-		logger: zap.NewNop(),
-	}
+	chooser := &SpectatorPeerChooser{}
 
 	req := &transport.Request{
 		ShardKey: "shard-1",
@@ -58,7 +54,6 @@ func TestSpectatorPeerChooser_Choose_MissingNamespaceHeader(t *testing.T) {
 
 func TestSpectatorPeerChooser_Choose_SpectatorNotFound(t *testing.T) {
 	chooser := &SpectatorPeerChooser{
-		logger:     zap.NewNop(),
 		spectators: &Spectators{spectators: make(map[string]Spectator)},
 	}
 
@@ -135,9 +130,7 @@ func TestSpectatorPeerChooser_ConcurrentStartStop(t *testing.T) {
 }
 
 func TestSpectatorPeerChooser_SetSpectators(t *testing.T) {
-	chooser := &SpectatorPeerChooser{
-		logger: zap.NewNop(),
-	}
+	chooser := &SpectatorPeerChooser{}
 
 	spectators := &Spectators{spectators: make(map[string]Spectator)}
 	chooser.SetSpectators(spectators)
@@ -154,8 +147,7 @@ func TestSpectatorPeerChooser_Choose_Success(t *testing.T) {
 	defer peerTransport.Stop()
 
 	chooser := &SpectatorPeerChooser{
-		logger: zap.NewNop(),
-		peers:  clientcommon.NewPeerCache(peerTransport, clock.NewRealTimeSource(), time.Minute, zap.NewNop()),
+		PeerChooserBase: NewPeerChooserBase(peerTransport, clock.NewMockedTimeSource(), time.Minute, zap.NewNop()),
 		spectators: &Spectators{
 			spectators: map[string]Spectator{
 				"test-namespace": mockSpectator,
@@ -195,7 +187,6 @@ func TestSpectatorPeerChooser_Choose_DrainedShardIsNotRetryable(t *testing.T) {
 
 	mockSpectator := NewMockSpectator(ctrl)
 	chooser := &SpectatorPeerChooser{
-		logger: zap.NewNop(),
 		spectators: &Spectators{
 			spectators: map[string]Spectator{"ns": mockSpectator},
 		},

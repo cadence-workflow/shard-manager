@@ -10,6 +10,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -20,7 +21,8 @@ func TestPlanRebalance(t *testing.T) {
 			return config.LoadBalancingModeINVALID
 		},
 	}
-	moves, err := PlanRebalance(cfg, "test-namespace", &store.NamespaceState{}, nil, time.Time{}, nil, metrics.NoopScope)
+	distribution := assignment.NewDistribution()
+	moves, err := PlanRebalance(cfg, "test-namespace", &store.NamespaceState{}, distribution, time.Time{}, nil, metrics.NoopScope)
 	require.Error(t, err)
 	assert.Nil(t, moves)
 	assert.ErrorContains(t, err, "unsupported load balancing mode")
@@ -88,13 +90,7 @@ func TestPrepareAssignmentStatisticsDispatch(t *testing.T) {
 	}
 	// With no previous assignment or statistics, greedy treats shard-1 as newly
 	// assigned and records a zero value statistic for executor-1.
-	newAssignments := map[string]store.AssignedState{
-		"executor-1": {
-			AssignedShards: map[string]*types.ShardAssignment{
-				"shard-1": {Status: types.AssignmentStatusREADY},
-			},
-		},
-	}
+	newDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"executor-1": {"shard-1"}})
 	now := time.Now().UTC()
 
 	for _, tt := range tests {
@@ -103,11 +99,13 @@ func TestPrepareAssignmentStatisticsDispatch(t *testing.T) {
 				LoadBalancingMode: func(string) string { return tt.mode },
 			}
 
+			previousDistribution := assignment.NewDistribution()
+
 			updates, err := PrepareAssignmentStatistics(
 				cfg,
 				"test-namespace",
-				nil,
-				newAssignments,
+				previousDistribution,
+				newDistribution,
 				nil,
 				now,
 			)

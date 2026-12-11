@@ -7,8 +7,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/strategy/greedy"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/strategy/naive"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
@@ -19,22 +19,23 @@ import (
 // would still need to switch implementations dynamically based on the current
 // value of the dynamic config.
 
-// PlanRebalance returns planned shard moves for the current assignment state.
+// PlanRebalance returns shard moves that balance the load of the distribution. It does not change the
+// distribution.
 func PlanRebalance(
 	cfg *config.Config,
 	namespace string,
 	state *store.NamespaceState,
-	currentAssignments map[string][]string,
+	distribution *assignment.Distribution,
 	now time.Time,
 	logger log.Logger,
 	metricsScope metrics.Scope,
-) ([]plan.Move, error) {
+) ([]assignment.Move, error) {
 	mode := cfg.GetLoadBalancingMode(namespace)
 	switch mode {
 	case types.LoadBalancingModeNAIVE:
-		return naive.PlanRebalance(cfg.LoadBalancingNaive, namespace, state, currentAssignments, logger, metricsScope)
+		return naive.PlanRebalance(cfg.LoadBalancingNaive, namespace, state, distribution, logger, metricsScope)
 	case types.LoadBalancingModeGREEDY:
-		return greedy.PlanRebalance(cfg.LoadBalancingGreedy, namespace, state, currentAssignments, now, logger, metricsScope)
+		return greedy.PlanRebalance(cfg.LoadBalancingGreedy, namespace, state, distribution, now, logger, metricsScope)
 	default:
 		return nil, fmt.Errorf("unsupported load balancing mode: %s", mode)
 	}
@@ -81,16 +82,16 @@ func PrepareShardStatistics(
 func PrepareAssignmentStatistics(
 	cfg *config.Config,
 	namespace string,
-	previousOwnersByShard map[string]string,
-	newAssignments map[string]store.AssignedState,
+	previousDistribution *assignment.Distribution,
+	newDistribution *assignment.Distribution,
 	previousStatistics map[string]store.ShardStatistics,
 	assignmentTime time.Time,
 ) ([]store.ExecutorShardStatistics, error) {
 	switch mode := cfg.GetLoadBalancingMode(namespace); mode {
 	case types.LoadBalancingModeGREEDY:
 		return greedy.PrepareAssignmentStatistics(
-			previousOwnersByShard,
-			newAssignments,
+			previousDistribution,
+			newDistribution,
 			previousStatistics,
 			assignmentTime,
 		), nil

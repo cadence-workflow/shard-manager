@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 	"go.uber.org/yarpc/yarpcerrors"
@@ -73,6 +74,21 @@ func TestFailedPollIsNotLag(t *testing.T) {
 			assert.Equal(t, tt.wantLevel, logs.All()[0].Level)
 		})
 	}
+}
+
+func TestPollerLogsFailedApply(t *testing.T) {
+	p, client, _ := newTestPoller(t)
+	core, logs := observer.New(zapcore.InfoLevel)
+	p.logger = zap.New(core)
+	client.EXPECT().GetNamespaceStateIfNewer(gomock.Any(), gomock.Any()).Return(&types.GetNamespaceStateIfNewerResponse{
+		AssignmentRevision: 3,
+		State:              &types.WatchNamespaceStateResponse{AssignmentRevision: 3, RangeAssignments: []*types.RangeAssignment{{}}},
+	}, nil)
+
+	_, ok := p.poll(context.Background())
+	assert.True(t, ok)
+	require.Len(t, logs.All(), 1)
+	assert.Equal(t, zapcore.ErrorLevel, logs.All()[0].Level)
 }
 
 func newTestPoller(t *testing.T) (*poller, *sharddistributor.MockClient, clock.MockedTimeSource) {

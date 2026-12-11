@@ -1,4 +1,4 @@
-package cadence
+package shardmanager
 
 import (
 	"go.uber.org/fx"

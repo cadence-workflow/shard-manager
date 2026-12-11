@@ -107,13 +107,13 @@ func (d *Distribution) AddExecutor(executorID string) {
 // Assign makes the executor the owner of the shard, and adds the executor if it is not part of the
 // distribution yet. The shard's previous owner, if any, no longer holds it.
 func (d *Distribution) Assign(shardID, executorID string) {
-	d.unassign(shardID)
+	d.Unassign(shardID)
 	d.AddExecutor(executorID)
 	d.shardsByExecutor[executorID][shardID] = struct{}{}
 	d.ownerByShard[shardID] = executorID
 }
 
-func (d *Distribution) unassign(shardID string) {
+func (d *Distribution) Unassign(shardID string) {
 	owner, ok := d.ownerByShard[shardID]
 	if !ok {
 		return

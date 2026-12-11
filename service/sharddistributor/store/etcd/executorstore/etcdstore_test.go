@@ -379,10 +379,21 @@ func TestGetState(t *testing.T) {
 			executorID2: {AssignedShards: map[string]*types.ShardAssignment{shardID2: {}}},
 		},
 	}, store.NopGuard()))
+	storedRange := &store.RangeAssignment{
+		ID:         "range-1",
+		Range:      mustFinalRange(t, []byte{0, 0, 0, 0, 0, 0, 0, 0}),
+		ExecutorID: executorID1,
+		Status:     types.AssignmentStatusREADY,
+	}
+	putRangeFixture(t, tc, storedRange)
+	// A malformed range must not fail the leader's read for the whole namespace.
+	_, err := tc.Client.Put(ctx, etcdkeys.BuildRangeKey(tc.EtcdPrefix, tc.Namespace, "range-2"), "not-json")
+	require.NoError(t, err)
 
 	// Action: Get the state.
 	namespaceState, err := executorStore.GetState(ctx, tc.Namespace)
 	require.NoError(t, err)
+	assert.Equal(t, []*store.RangeAssignment{storedRange}, namespaceState.Ranges)
 
 	// Verification:
 	// Check Executors

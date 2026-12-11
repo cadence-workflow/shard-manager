@@ -2,13 +2,9 @@ package store
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/cadence-workflow/shard-manager/common/types"
 )
-
-// ErrRangeNotImplemented is returned by range operations that are not implemented yet.
-var ErrRangeNotImplemented = fmt.Errorf("range operation not implemented")
 
 // RangeAssignment is the internal representation of range ownership.
 type RangeAssignment struct {
@@ -25,8 +21,8 @@ type RangeStore interface {
 	// ListRanges returns every range in a namespace, sorted by lower bound.
 	ListRanges(ctx context.Context, namespace string) ([]*RangeAssignment, error)
 
-	// AssignRanges rewrites the full cover in one guarded transaction, failing on
-	// a stale guard or ModRevision.
+	// AssignRanges writes every range of the cover in one guarded transaction,
+	// failing on a stale guard or a cover larger than one transaction holds.
 	AssignRanges(ctx context.Context, namespace string, request AssignRangesRequest, guard GuardFunc) error
 }
 

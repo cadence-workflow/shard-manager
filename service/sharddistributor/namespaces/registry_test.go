@@ -21,6 +21,7 @@ func TestNewRegistryValidation(t *testing.T) {
 			cfg: []config.Namespace{
 				{Name: "ns-a", Type: config.NamespaceTypeFixed, ShardNum: 4},
 				{Name: "ns-b", Type: config.NamespaceTypeFixed, ShardNum: 8},
+				{Name: "ns-c", Type: config.NamespaceTypeRange},
 			},
 		},
 		{
@@ -36,7 +37,12 @@ func TestNewRegistryValidation(t *testing.T) {
 		{
 			name:    "unknown type",
 			cfg:     []config.Namespace{{Name: "ns", Type: "ephemeral"}},
-			wantErr: `namespace "ns": unknown type "ephemeral", must be "fixed"`,
+			wantErr: `namespace "ns": unknown type "ephemeral", must be "fixed" or "range"`,
+		},
+		{
+			name:    "range with shards",
+			cfg:     []config.Namespace{{Name: "ns", Type: config.NamespaceTypeRange, ShardNum: 8}},
+			wantErr: `namespace "ns": shardNum must not be set for type "range", got 8`,
 		},
 		{
 			name:    "without shards",

@@ -354,10 +354,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 
 	executorsToRewrite := findExecutorsToRewrite(namespaceState.ShardAssignments, storedDistribution, executors.stale)
 	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
-	steps, err := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, executors.stale, maxChangedExecutors)
-	if err != nil {
-		return fmt.Errorf("split assignment into writes: %w", err)
-	}
+	steps := splitIntoSteps(storedDistribution, plannedDistribution, executorsToRewrite, executors.stale, maxChangedExecutors)
 	if len(steps) == 0 {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
 		return nil

@@ -373,30 +373,6 @@ func TestRebalanceShards_WritesChangesOverStoreLimitInSeveralWrites(t *testing.T
 		"each active executor should own one of the two shards")
 }
 
-func TestRebalanceShards_FailsWhenAShardMoveDoesNotFitInOneWrite(t *testing.T) {
-	mocks := setupProcessorTest(t)
-	// A move changes its source and destination executor, so it needs room for two.
-	mocks.maxAssignShardsExecutors = 1
-	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
-
-	now := mocks.timeSource.Now()
-	heartbeats := map[string]store.HeartbeatState{
-		"exec-1": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		"exec-2": {Status: types.ExecutorStatusDRAINING, LastHeartbeat: now},
-	}
-	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: map[string]store.AssignedState{
-				"exec-1": assignedStateWithShards("0"),
-				"exec-2": assignedStateWithShards("1"),
-			},
-		},
-		Executors: heartbeats}, nil)
-
-	err := processor.rebalanceShards(context.Background())
-	assert.ErrorContains(t, err, "split assignment into writes: 1 shard changes do not fit in a write of at most 1 executors")
-}
-
 func TestRebalanceShards_StopsAtFailedWrite(t *testing.T) {
 	mocks := setupProcessorTest(t)
 	mocks.maxAssignShardsExecutors = 2

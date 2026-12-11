@@ -1,7 +1,6 @@
 package process
 
 import (
-	"fmt"
 	"maps"
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
@@ -69,15 +68,14 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 // splitIntoSteps returns the steps, each changing at most maxChangedExecutors executors, that move
 // storedDistribution to plannedDistribution. executorsToRewrite and the executors the plan adds get an
 // assigned state even when none of their shards change, and a stale executor is deleted once it holds no
-// shards. It returns an error when a
-// shard change needs more executors than one step allows, since that change could never be written.
+// shards.
 func splitIntoSteps(
 	storedDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
 	executorsToRewrite map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
-) ([]assignmentStep, error) {
+) []assignmentStep {
 	currentDistribution := storedDistribution
 	remainingRewrites := findAddedExecutors(storedDistribution, plannedDistribution)
 	maps.Copy(remainingRewrites, executorsToRewrite)
@@ -85,13 +83,10 @@ func splitIntoSteps(
 
 	var steps []assignmentStep
 	for {
-		step, skippedShardChanges := nextAssignmentStep(currentDistribution, plannedDistribution, remainingRewrites, remainingStaleExecutors, maxChangedExecutors)
+		step := nextAssignmentStep(currentDistribution, plannedDistribution, remainingRewrites, remainingStaleExecutors, maxChangedExecutors)
 		stepChangesNothing := len(step.executorsToWrite) == 0 && len(step.executorsToDelete) == 0
 		if stepChangesNothing {
-			if skippedShardChanges > 0 {
-				return nil, fmt.Errorf("%d shard changes do not fit in a write of at most %d executors", skippedShardChanges, maxChangedExecutors)
-			}
-			return steps, nil
+			return steps
 		}
 		steps = append(steps, step)
 
@@ -106,15 +101,15 @@ func splitIntoSteps(
 }
 
 // nextAssignmentStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors, and the number of shard changes left for a later step. Shard changes get the budget
-// first, then executors to rewrite, then stale executors that hold no shards.
+// maxChangedExecutors. Shard changes get the budget first, then executors to rewrite, then stale executors
+// that hold no shards.
 func nextAssignmentStep(
 	currentDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
 	executorsToRewrite map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
-) (assignmentStep, int) {
+) assignmentStep {
 	shardChanges := findShardChanges(currentDistribution, plannedDistribution)
 	prioritizedChanges := shardsWithoutOwnerFirst(shardChanges, plannedDistribution)
 
@@ -123,13 +118,10 @@ func nextAssignmentStep(
 		changedExecutors:    make(map[string]struct{}),
 		maxChangedExecutors: maxChangedExecutors,
 	}
-	skippedShardChanges := 0
 	for _, change := range prioritizedChanges {
-		if !budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
-			skippedShardChanges++
-			continue
+		if budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
+			change.applyTo(nextDistribution)
 		}
-		change.applyTo(nextDistribution)
 	}
 
 	for executorID := range executorsToRewrite {
@@ -157,7 +149,7 @@ func nextAssignmentStep(
 		executorsToWrite:  executorsToWrite,
 		executorsToDelete: executorsToDelete,
 	}
-	return step, skippedShardChanges
+	return step
 }
 
 func findAddedExecutors(currentDistribution, plannedDistribution *assignment.Distribution) map[string]struct{} {

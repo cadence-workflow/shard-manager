@@ -365,6 +365,8 @@ func TestExecutorHeartbeatRequestFuzz(t *testing.T) {
 func TestExecutorHeartbeatResponseFuzz(t *testing.T) {
 	testutils.RunMapperFuzzTest(t, FromShardDistributorExecutorHeartbeatResponse, ToShardDistributorExecutorHeartbeatResponse,
 		testutils.WithCustomFuncs(AssignmentStatusFuzzer, MigrationModeFuzzer, ExecutorHeartbeatResponseFuzzer, RangeFuzzer),
+		// The API does not carry the shard epoch.
+		testutils.WithExcludedFields("Epoch"),
 	)
 }
 

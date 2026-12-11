@@ -231,6 +231,36 @@ func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestRebalanceShards_ShardEpoch(t *testing.T) {
+	mocks := setupProcessorTest(t)
+	processor := mocks.factory.CreateProcessor(mocks.cfg, mocks.store, mocks.election).(*namespaceProcessor)
+
+	now := mocks.timeSource.Now()
+	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
+		AssignmentState: store.AssignmentState{
+			ShardAssignments: map[string]store.AssignedState{
+				"exec-1": {AssignedShards: map[string]*types.ShardAssignment{"0": {Status: types.AssignmentStatusREADY, Epoch: 5}}},
+				"exec-2": {AssignedShards: map[string]*types.ShardAssignment{"1": {Status: types.AssignmentStatusREADY, Epoch: 9}}},
+			},
+		},
+		Executors: map[string]store.HeartbeatState{
+			"exec-1": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
+			"exec-2": {Status: types.ExecutorStatusDRAINING, LastHeartbeat: now},
+		},
+	}, nil)
+	mocks.election.EXPECT().Guard().Return(store.NopGuard())
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+			shards := request.ShardAssignments["exec-1"].AssignedShards
+			assert.Equal(t, int64(5), shards["0"].Epoch, "a kept shard keeps its epoch")
+			assert.Zero(t, shards["1"].Epoch, "a moved shard leaves the epoch to the store")
+			return nil
+		},
+	)
+
+	require.NoError(t, processor.rebalanceShards(context.Background()))
+}
+
 func TestRebalanceShards_ClearsAssignmentOfLiveNonAssignableExecutor(t *testing.T) {
 	const nonAssignable, healthy = "host-a@uuid-1", "host-b@uuid-1"
 

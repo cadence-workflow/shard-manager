@@ -28,6 +28,7 @@ func TestParseExecutorKVs(t *testing.T) {
 	assignedState := &store.AssignedState{
 		AssignedShards: map[string]*types.ShardAssignment{
 			"shard-1": {Status: types.AssignmentStatusREADY},
+			"shard-2": {Status: types.AssignmentStatusREADY, Epoch: 7},
 		},
 		ShardHandoverStats: map[string]store.ShardHandoverStats{
 			"shard-1": {PreviousExecutorLastHeartbeatTime: heartbeatTime, HandoverType: types.HandoverTypeGRACEFUL},
@@ -102,6 +103,11 @@ func TestParseExecutorKVs(t *testing.T) {
 
 			wantAssignedState := *assignedState
 			wantAssignedState.ModRevision = assignedStateModRevision
+			// A shard stored without an epoch takes the mod revision; a stored epoch is kept.
+			wantAssignedState.AssignedShards = map[string]*types.ShardAssignment{
+				"shard-1": {Status: types.AssignmentStatusREADY, Epoch: assignedStateModRevision},
+				"shard-2": {Status: types.AssignmentStatusREADY, Epoch: 7},
+			}
 
 			assert.Equal(t, etcdtypes.Time(heartbeatTime), data.LastHeartbeat)
 			assert.Equal(t, status, data.Status)
@@ -159,6 +165,7 @@ func TestParseExecutorAssignmentKVs(t *testing.T) {
 	assigned, err := json.Marshal(&etcdtypes.AssignedState{
 		AssignedShards: map[string]*types.ShardAssignment{
 			"shard-1": {Status: types.AssignmentStatusREADY},
+			"shard-2": {Status: types.AssignmentStatusREADY, Epoch: 7},
 		},
 	})
 	require.NoError(t, err)
@@ -204,6 +211,9 @@ func TestParseExecutorAssignmentKVs(t *testing.T) {
 	assert.NotContains(t, metadata, unknownOnlyID)
 
 	require.Len(t, assignments, 1)
-	assert.Equal(t, map[string]*types.ShardAssignment{"shard-1": {Status: types.AssignmentStatusREADY}}, assignments[assignedID].AssignedShards)
+	assert.Equal(t, map[string]*types.ShardAssignment{
+		"shard-1": {Status: types.AssignmentStatusREADY, Epoch: 123},
+		"shard-2": {Status: types.AssignmentStatusREADY, Epoch: 7},
+	}, assignments[assignedID].AssignedShards)
 	assert.Equal(t, int64(123), assignments[assignedID].ModRevision)
 }

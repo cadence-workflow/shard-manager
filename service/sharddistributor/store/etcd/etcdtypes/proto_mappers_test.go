@@ -40,7 +40,7 @@ func TestProtoMappersCoverAllFields(t *testing.T) {
 		},
 		"types.ShardAssignment": {
 			storedType:       reflect.TypeOf(types.ShardAssignment{}),
-			mappedFieldCount: 1,
+			mappedFieldCount: 2,
 		},
 	}
 
@@ -231,7 +231,7 @@ func TestAssignedStateProtoRoundTrip(t *testing.T) {
 			assignedState: &store.AssignedState{
 				AssignedShards: map[string]*types.ShardAssignment{
 					"shard-1": {Status: types.AssignmentStatusREADY},
-					"shard-2": {Status: types.AssignmentStatusREADY},
+					"shard-2": {Status: types.AssignmentStatusREADY, Epoch: 7},
 				},
 				ShardHandoverStats: map[string]store.ShardHandoverStats{
 					"shard-1": {

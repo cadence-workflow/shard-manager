@@ -537,7 +537,7 @@ test: ## Build and run all tests locally
 	$Q rm -f test
 	$Q rm -f test.log
 	$Q echo Running special test cases without race detector:
-	$Q go test -v ./cmd/server/cadence/
+	$Q go test -v ./cmd/server/shardmanager/
 	$Q $(call looptest,$(PKG_TEST_DIRS))
 
 test_dirs:
@@ -560,7 +560,7 @@ cover_profile:
 	$Q echo "mode: atomic" > $(UNIT_COVER_FILE)
 
 	$Q echo Running special test cases without race detector:
-	$Q go test ./cmd/server/cadence/
+	$Q go test ./cmd/server/shardmanager/
 	$Q echo Running package tests:
 	$Q go test $(PKG_TEST_DIRS) $(TEST_ARG) -coverprofile=$(UNIT_COVER_FILE)
 
@@ -583,7 +583,7 @@ integration_tests_etcd: ## Run integration tests with etcd
 
 	$Q echo "Running integration tests with etcd"
 	$Q mkdir -p $(BUILD)/$(INTEG_TEST_DIR)
-	$Q (ETCD_TEST_DIRS=$$(find . -name "*_test.go" -exec grep -l "testhelper.SetupStoreTestCluster\|testflags.RequireEtcd" {} \; | xargs -n1 dirname | sort | uniq); \
+	$Q (ETCD_TEST_DIRS=$$(find . -name "*_test.go" -exec grep -l "testhelper.SetupStoreTestCluster\|testflags.RequireEtcd\|testcluster.New" {} \; | xargs -n1 dirname | sort | uniq); \
 		echo "Found etcd test directories:"; \
 		echo "$$ETCD_TEST_DIRS"; \
 		echo "Using ETCD_ENDPOINTS='$(ETCD_ENDPOINTS)'"; \

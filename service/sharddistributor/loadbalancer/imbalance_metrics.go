@@ -5,17 +5,18 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-// EmitAssignmentImbalanceMetrics emits load imbalance metrics for the current
-// assignment state. Smoothed-load metrics are only emitted for GREEDY mode.
+// EmitAssignmentImbalanceMetrics emits load imbalance metrics for the distribution. Smoothed-load
+// metrics are only emitted for GREEDY mode.
 func EmitAssignmentImbalanceMetrics(
 	cfg *config.Config,
 	namespace string,
 	metricsScope metrics.Scope,
-	assignments map[string][]string,
+	distribution *assignment.Distribution,
 	namespaceState *store.NamespaceState,
 ) {
 	if metricsScope == nil || namespaceState == nil {
@@ -23,21 +24,22 @@ func EmitAssignmentImbalanceMetrics(
 	}
 
 	emitSmoothedLoadMetrics := cfg.GetLoadBalancingMode(namespace) == types.LoadBalancingModeGREEDY
-	reportedLoads := make([]float64, 0, len(assignments))
+	executorIDs := distribution.Executors()
+	reportedLoads := make([]float64, 0, len(executorIDs))
 	var smoothedLoads []float64
 	if emitSmoothedLoadMetrics {
-		smoothedLoads = make([]float64, 0, len(assignments))
+		smoothedLoads = make([]float64, 0, len(executorIDs))
 	}
 
 	totalAssigned := 0
 	smoothedMissing := 0
 
-	for executorID, shards := range assignments {
+	for _, executorID := range executorIDs {
 		reportedLoad := 0.0
 		smoothedLoad := 0.0
 
 		heartbeat, heartbeatOK := namespaceState.Executors[executorID]
-		for _, shardID := range shards {
+		for _, shardID := range distribution.ShardsOf(executorID) {
 			totalAssigned++
 
 			if !heartbeatOK || heartbeat.ReportedShards == nil {

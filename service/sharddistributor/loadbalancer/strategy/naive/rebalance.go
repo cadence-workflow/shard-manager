@@ -7,24 +7,25 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-// PlanRebalance returns planned shard moves for the current assignment state.
+// PlanRebalance returns shard moves that balance the load of the distribution.
 func PlanRebalance(
 	cfg config.LoadBalancingNaiveConfig,
 	namespace string,
 	state *store.NamespaceState,
-	currentAssignments map[string][]string,
+	distribution *assignment.Distribution,
 	logger log.Logger,
 	metricsScope metrics.Scope,
-) ([]plan.Move, error) {
+) ([]assignment.Move, error) {
 	shardLoad := calcShardLoad(state)
 
 	// no rebalance if there are no more than 1 executor
-	if len(currentAssignments) < 2 {
+	executorIDs := distribution.Executors()
+	if len(executorIDs) < 2 {
 		return nil, nil
 	}
 
@@ -41,7 +42,8 @@ func PlanRebalance(
 
 	// finding loads of hottest, coldest executors and hottest shard
 	executorLoad := make(map[string]float64)
-	for executorID, shardIDs := range currentAssignments {
+	for _, executorID := range executorIDs {
+		shardIDs := distribution.ShardsOf(executorID)
 		for _, shardID := range shardIDs {
 			executorLoad[executorID] += shardLoad[shardID]
 		}
@@ -88,14 +90,14 @@ func PlanRebalance(
 		tag.Dynamic("hottest_executor_load", hottestExecutorLoad),
 		tag.Dynamic("coldest_executor_load", coldestExecutorLoad),
 		tag.Dynamic("load_ratio", loadRatio),
-		tag.Dynamic("hottest_executor_shard_count", len(currentAssignments[hottestExecutorID])),
-		tag.Dynamic("coldest_executor_shard_count", len(currentAssignments[coldestExecutorID])),
+		tag.Dynamic("hottest_executor_shard_count", distribution.ShardCountOf(hottestExecutorID)),
+		tag.Dynamic("coldest_executor_shard_count", distribution.ShardCountOf(coldestExecutorID)),
 	)
 	metricsScope.AddCounter(metrics.ShardDistributorAssignLoopLoadBasedMoves, 1)
 	metricsScope.AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, int64(hottestShardLoad))
 
 	// Plan moving the hottest shard from the hottest executor to the coldest executor.
-	return []plan.Move{{
+	return []assignment.Move{{
 		ShardID: hottestShardID,
 		From:    hottestExecutorID,
 		To:      coldestExecutorID,

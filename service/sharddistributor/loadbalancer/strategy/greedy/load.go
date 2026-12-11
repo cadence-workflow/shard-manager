@@ -1,17 +1,20 @@
 package greedy
 
-import "github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
+import (
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
+)
 
 // averageMeasuredShardLoad calculates the average smoothed load of all
-// shards in the assignments that have received at least one load report.
+// shards in the distribution that have received at least one load report.
 func averageMeasuredShardLoad(
-	assignments map[string][]string,
+	distribution *assignment.Distribution,
 	shardStats map[string]store.ShardStatistics,
 ) float64 {
 	var sum float64
 	var count int
-	for _, shards := range assignments {
-		for _, shardID := range shards {
+	for _, executorID := range distribution.Executors() {
+		for _, shardID := range distribution.ShardsOf(executorID) {
 			smoothedLoad, measured := measuredShardLoad(shardID, shardStats)
 			if !measured {
 				continue

@@ -145,3 +145,21 @@ func toTypesShards(shardIDs []string) []*types.Shard {
 	}
 	return shards
 }
+
+// toTypesRangeAssignments maps a nil cover, meaning no ranges are stored, to nil.
+func toTypesRangeAssignments(cover *store.RangeCover) []*types.RangeAssignment {
+	if cover == nil {
+		return nil
+	}
+	ranges := cover.Ranges()
+	out := make([]*types.RangeAssignment, 0, len(ranges))
+	for _, r := range ranges {
+		out = append(out, &types.RangeAssignment{
+			ID:         r.ID,
+			Range:      r.Range,
+			ExecutorID: r.ExecutorID,
+			Status:     r.Status,
+		})
+	}
+	return out
+}

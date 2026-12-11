@@ -8,6 +8,7 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
@@ -22,7 +23,7 @@ func TestEmitAssignmentImbalanceMetrics_NaiveEmitsReportedLoadOnly(t *testing.T)
 	metricsScope.EXPECT().UpdateGauge(metrics.ShardDistributorAssignmentLoadMaxOverMean, 1.5).Times(1)
 	metricsScope.EXPECT().UpdateGauge(metrics.ShardDistributorAssignmentLoadCV, 0.5).Times(1)
 
-	EmitAssignmentImbalanceMetrics(cfg, testNamespace, metricsScope, testAssignments(), testNamespaceState(time.Now()))
+	EmitAssignmentImbalanceMetrics(cfg, testNamespace, metricsScope, testDistribution(), testNamespaceState(time.Now()))
 }
 
 // Greedy balancing uses persisted smoothed loads, so it emits both imbalance
@@ -38,7 +39,7 @@ func TestEmitAssignmentImbalanceMetrics_GreedyEmitsSmoothedLoadMetrics(t *testin
 	metricsScope.EXPECT().UpdateGauge(metrics.ShardDistributorAssignmentSmoothedLoadCV, 0.5).Times(1)
 	metricsScope.EXPECT().UpdateGauge(metrics.ShardDistributorAssignmentSmoothedLoadMissingRatio, 1.0/3.0).Times(1)
 
-	EmitAssignmentImbalanceMetrics(cfg, testNamespace, metricsScope, testAssignments(), testNamespaceState(time.Now()))
+	EmitAssignmentImbalanceMetrics(cfg, testNamespace, metricsScope, testDistribution(), testNamespaceState(time.Now()))
 }
 
 func loadBalancingModeConfig(mode string) *config.Config {
@@ -49,11 +50,11 @@ func loadBalancingModeConfig(mode string) *config.Config {
 	}
 }
 
-func testAssignments() map[string][]string {
-	return map[string][]string{
+func testDistribution() *assignment.Distribution {
+	return assignment.DistributionFromShardsByExecutor(map[string][]string{
 		"exec-1": {"shard-1", "shard-2"},
 		"exec-2": {"shard-3"},
-	}
+	})
 }
 
 func testNamespaceState(now time.Time) *store.NamespaceState {

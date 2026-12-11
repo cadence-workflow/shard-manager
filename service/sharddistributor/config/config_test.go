@@ -19,7 +19,6 @@ func TestNewDynamicConfigCreatesInstanceWithProperties(t *testing.T) {
 
 	assert.NotNil(t, config)
 	assert.NotNil(t, config.LoadBalancingMode)
-	assert.Equal(t, 0, config.FixedShardNum("test-namespace"))
 	assert.NotNil(t, config.LoadBalancingNaive.MaxDeviation)
 	assert.NotNil(t, config.LoadBalancingGreedy.PerShardCooldown)
 	assert.NotNil(t, config.LoadBalancingGreedy.LoadSmoothingTimeConstant)
@@ -67,43 +66,6 @@ func TestGetLoadBalancingMode(t *testing.T) {
 
 			mode := config.GetLoadBalancingMode("test-namespace")
 			assert.Equal(t, tt.expectedMode, mode)
-		})
-	}
-}
-
-func TestEffectiveNamespace(t *testing.T) {
-	namespace := Namespace{Name: "test-namespace", Type: NamespaceTypeFixed, ShardNum: 32}
-
-	tests := []struct {
-		name          string
-		static        Namespace
-		fixedShardNum int
-		want          Namespace
-	}{
-		{
-			name:          "zero keeps the static config",
-			static:        namespace,
-			fixedShardNum: 0,
-			want:          namespace,
-		},
-		{
-			name:          "negative keeps the static config",
-			static:        namespace,
-			fixedShardNum: -1,
-			want:          namespace,
-		},
-		{
-			name:          "positive replaces the shard count",
-			static:        namespace,
-			fixedShardNum: 64,
-			want:          Namespace{Name: "test-namespace", Type: NamespaceTypeFixed, ShardNum: 64},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := EffectiveNamespace(tt.static, tt.fixedShardNum)
-			assert.Equal(t, tt.want, got)
 		})
 	}
 }

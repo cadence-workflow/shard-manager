@@ -12,7 +12,6 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/handler"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/election"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/namespace"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/leader/process"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
@@ -27,7 +26,6 @@ import (
 // The caller is responsible for registering procedures on the dispatcher.
 var Module = fx.Module("sharddistributor",
 	namespaces.Module,
-	namespace.Module,
 	election.Module,
 	process.Module,
 	manager.Module,
@@ -41,7 +39,6 @@ var Module = fx.Module("sharddistributor",
 type serversParams struct {
 	fx.In
 
-	Namespaces       *namespaces.Registry
 	NamespaceManager *manager.Manager
 
 	Logger        log.Logger
@@ -72,7 +69,7 @@ func provideServers(params serversParams) ServersResult {
 	wrappedHandler := metered.NewMetricsHandler(rawHandler, params.Logger, params.MetricsClient)
 	wrappedHandler = accesscontrolled.NewHandler(wrappedHandler, params.Authorizer)
 
-	executorHandler := handler.NewExecutorHandler(params.Logger, params.Namespaces, params.Store, params.TimeSource, params.Config, params.MetricsClient)
+	executorHandler := handler.NewExecutorHandler(params.Logger, params.NamespaceManager, params.Store, params.TimeSource, params.Config, params.MetricsClient)
 	wrappedExecutor := metered.NewExecutorMetricsExecutor(executorHandler, params.Logger, params.MetricsClient)
 
 	params.Lifecycle.Append(fx.StartStopHook(rawHandler.Start, rawHandler.Stop))

@@ -414,6 +414,31 @@ func TestGetNamespaceStateIfNewer(t *testing.T) {
 	}
 }
 
+func TestToWatchNamespaceStateResponse(t *testing.T) {
+	whole, err := types.NewFinalRange(make([]byte, 8))
+	require.NoError(t, err)
+	cover, err := store.NewRangeCover([]*store.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "exec-1", Status: types.AssignmentStatusREADY}})
+	require.NoError(t, err)
+	owner := &store.ShardOwner{ExecutorID: "exec-1", Metadata: map[string]string{"grpc_address": "exec-1:1"}}
+
+	tests := []struct {
+		name  string
+		cover *store.RangeCover
+		want  []*types.RangeAssignment
+	}{
+		{name: "no cover"},
+		{name: "cover", cover: cover, want: []*types.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "exec-1", Status: types.AssignmentStatusREADY}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := toWatchNamespaceStateResponse(store.AssignmentSnapshot{ExecutorToShards: map[*store.ShardOwner][]string{owner: nil}, RangeCover: tt.cover}, 2)
+			assert.Equal(t, tt.want, got.RangeAssignments)
+			assert.Equal(t, []*types.ExecutorShardAssignment{{ExecutorID: "exec-1", AssignedShards: []*types.Shard{}, Metadata: owner.Metadata}}, got.Executors)
+		})
+	}
+}
+
 func TestWatchNamespaceStateStopsOnHandlerStop(t *testing.T) {
 	const watchStopTimeout = 5 * time.Second
 

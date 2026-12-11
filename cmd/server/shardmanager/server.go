@@ -1,4 +1,4 @@
-package cadence
+package shardmanager
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 	_ "go.uber.org/automaxprocs" // defines automaxpocs for dockerized usage.
 )
 
-// validServices is the list of all valid cadence services
+// validServices is the list of all valid Shard Manager services
 var validServices = service.ShortNames(service.List)
 var defaultServices = service.ShortNames(service.ListWithRing)
 
@@ -33,15 +33,15 @@ func isValidService(in string) bool {
 	return false
 }
 
-// BuildCLI is the main entry point for the cadence server
+// BuildCLI is the main entry point for the Shard Manager server
 func BuildCLI(releaseVersion string, gitRevision string) *cli.Command {
 	version := fmt.Sprintf(" Release version: %v \n"+
 		"   Build commit: %v",
 		releaseVersion, gitRevision)
 
 	app := &cli.Command{}
-	app.Name = "cadence"
-	app.Usage = "Cadence server"
+	app.Name = "shard-manager-server"
+	app.Usage = "Shard Manager server"
 	app.Version = version
 	app.Flags = []cli.Flag{
 		&cli.StringFlag{
@@ -78,7 +78,7 @@ func BuildCLI(releaseVersion string, gitRevision string) *cli.Command {
 		{
 			Name:    "start",
 			Aliases: []string{""},
-			Usage:   "start cadence server",
+			Usage:   "start Shard Manager server",
 			Flags: []cli.Flag{
 				&cli.StringFlag{
 					Name:    "services",

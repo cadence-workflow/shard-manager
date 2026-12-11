@@ -13,8 +13,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -79,12 +79,13 @@ func TestLoadBalance_Convergence(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
-	assert.Less(t, len(currentAssignments[execA]), 50, "Overloaded executor should shed shards")
-	assert.Greater(t, len(currentAssignments[execB]), 50, "Underloaded executor should receive shards")
+	applyMoves(t, distribution, moves)
+	assert.Less(t, distribution.ShardCountOf(execA), 50, "Overloaded executor should shed shards")
+	assert.Greater(t, distribution.ShardCountOf(execB), 50, "Underloaded executor should receive shards")
 }
 
 // TestLoadBalance_SkipsNonBeneficialHotShard verifies we skip hot shards that would not improve balance.
@@ -118,12 +119,13 @@ func TestLoadBalance_SkipsNonBeneficialHotShard(t *testing.T) {
 			"b-1":  {SmoothedLoad: 3, LastUpdateTime: now},
 		}}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
-	assert.True(t, slices.Contains(currentAssignments[execB], "warm"))
-	assert.False(t, slices.Contains(currentAssignments[execB], "hot"))
+	applyMoves(t, distribution, moves)
+	assert.True(t, slices.Contains(distribution.ShardsOf(execB), "warm"))
+	assert.False(t, slices.Contains(distribution.ShardsOf(execB), "hot"))
 }
 
 func TestFindBestShardForMove_MinimumLoad(t *testing.T) {
@@ -139,10 +141,10 @@ func TestFindBestShardForMove_MinimumLoad(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const shardID = "shard"
-			assignments := map[string][]string{
+			distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
 				"source":      {shardID},
 				"destination": {},
-			}
+			})
 			shardStats := map[string]store.ShardStatistics{
 				shardID: {SmoothedLoad: test.load, LastUpdateTime: now},
 			}
@@ -152,7 +154,7 @@ func TestFindBestShardForMove_MinimumLoad(t *testing.T) {
 			}
 
 			candidate, found := findBestShardForMove(
-				assignments,
+				distribution,
 				shardStats,
 				"source",
 				"destination",
@@ -166,7 +168,6 @@ func TestFindBestShardForMove_MinimumLoad(t *testing.T) {
 			if test.wantFound {
 				assert.Equal(t, shardID, candidate.shardID)
 				assert.Equal(t, test.load, candidate.smoothedLoad)
-				assert.Equal(t, 0, candidate.assignmentIndex)
 			} else {
 				assert.Empty(t, candidate.shardID)
 			}
@@ -213,11 +214,12 @@ func TestLoadBalance_NoMoveNeeded(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
-	assert.Len(t, currentAssignments[execA], 51)
-	assert.Len(t, currentAssignments[execB], 49)
+	assert.Len(t, distribution.ShardsOf(execA), 51)
+	assert.Len(t, distribution.ShardsOf(execB), 49)
 }
 
 // TestLoadBalance_SevereImbalance_AllowsMoveWithoutDestinations verifies severe imbalance can trigger a relaxed destination set.
@@ -282,13 +284,14 @@ func TestLoadBalance_SevereImbalance_AllowsMoveWithoutDestinations(t *testing.T)
 	initialOther := len(currentAssignments[execB]) + len(currentAssignments[execC]) + len(currentAssignments[execD]) + len(currentAssignments[execE])
 	expectedBudget := computeMoveBudget(len(shardStats), cfg.MoveBudgetProportion(testNamespace))
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
+	applyMoves(t, distribution, moves)
 
-	assert.Len(t, currentAssignments[execA], initialA-expectedBudget, "execA should shed budgeted shards")
-	totalOther := len(currentAssignments[execB]) + len(currentAssignments[execC]) + len(currentAssignments[execD]) + len(currentAssignments[execE])
+	assert.Len(t, distribution.ShardsOf(execA), initialA-expectedBudget, "execA should shed budgeted shards")
+	totalOther := distribution.ShardCountOf(execB) + distribution.ShardCountOf(execC) + distribution.ShardCountOf(execD) + distribution.ShardCountOf(execE)
 	assert.Equal(t, initialOther+expectedBudget, totalOther, "Destinations should gain budgeted shards")
 }
 
@@ -334,11 +337,12 @@ func TestLoadBalance_NoDestinations_NotSevere(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
-	assert.Len(t, currentAssignments[execA], 10)
-	assert.Len(t, currentAssignments[execB], 1)
+	assert.Len(t, distribution.ShardsOf(execA), 10)
+	assert.Len(t, distribution.ShardsOf(execB), 1)
 }
 
 // TestLoadBalance_BudgetConstraint verifies the balancer respects the move budget per pass.
@@ -406,14 +410,15 @@ func TestLoadBalance_BudgetConstraint(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
-	shardsOnA := len(currentAssignments[execA])
-	shardsOnB := len(currentAssignments[execB])
-	shardsOnC := len(currentAssignments[execC])
-	shardsOnD := len(currentAssignments[execD])
+	applyMoves(t, distribution, moves)
+	shardsOnA := distribution.ShardCountOf(execA)
+	shardsOnB := distribution.ShardCountOf(execB)
+	shardsOnC := distribution.ShardCountOf(execC)
+	shardsOnD := distribution.ShardCountOf(execD)
 	assert.Equal(t, expectedHotAfter, shardsOnA+shardsOnB+shardsOnC, "Hot executors should shed budgeted shards")
 	assert.Equal(t, expectedDAfter, shardsOnD, "execD should gain budgeted shards")
 }
@@ -475,12 +480,13 @@ func TestLoadBalance_MultiMovePerCycle(t *testing.T) {
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopLoadBasedMoves, int64(expectedMoveCount)).Times(1)
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, expectedMovedLoad).Times(1)
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metricsScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metricsScope)
 	require.NoError(t, err)
 	require.Len(t, moves, expectedMoveCount)
-	applyMoves(t, currentAssignments, moves)
-	assert.Equal(t, initialExecAShardCount-expectedBudget, len(currentAssignments[execA]), "ExecA should shed budgeted shards")
-	assert.Equal(t, initialExecBShardCount+expectedBudget, len(currentAssignments[execB]), "ExecB should gain budgeted shards")
+	applyMoves(t, distribution, moves)
+	assert.Equal(t, initialExecAShardCount-expectedBudget, distribution.ShardCountOf(execA), "ExecA should shed budgeted shards")
+	assert.Equal(t, initialExecBShardCount+expectedBudget, distribution.ShardCountOf(execB), "ExecB should gain budgeted shards")
 }
 
 // TestLoadBalance_PerShardCooldownSkipsHotShard verifies a recently moved hot shard is skipped due to cooldown.
@@ -526,12 +532,13 @@ func TestLoadBalance_PerShardCooldownSkipsHotShard(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
-	assert.True(t, slices.Contains(currentAssignments[execB], "hot-2"), "eligible hot shard should move")
-	assert.False(t, slices.Contains(currentAssignments[execB], "hot-1"), "recently moved shard should not move")
+	applyMoves(t, distribution, moves)
+	assert.True(t, slices.Contains(distribution.ShardsOf(execB), "hot-2"), "eligible hot shard should move")
+	assert.False(t, slices.Contains(distribution.ShardsOf(execB), "hot-1"), "recently moved shard should not move")
 }
 
 // TestLoadBalance_NoDestinations verifies no moves are made when no executor is eligible as a destination.
@@ -579,14 +586,15 @@ func TestLoadBalance_NoDestinations(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
-	assert.Equal(t, []string{"s1"}, currentAssignments[execA])
-	assert.Equal(t, []string{"s2"}, currentAssignments[execB])
-	assert.Equal(t, []string{"s3"}, currentAssignments[execC])
-	assert.Equal(t, []string{"s4"}, currentAssignments[execD])
-	assert.Equal(t, []string{"s5"}, currentAssignments[execE])
+	assert.Equal(t, []string{"s1"}, distribution.ShardsOf(execA))
+	assert.Equal(t, []string{"s2"}, distribution.ShardsOf(execB))
+	assert.Equal(t, []string{"s3"}, distribution.ShardsOf(execC))
+	assert.Equal(t, []string{"s4"}, distribution.ShardsOf(execD))
+	assert.Equal(t, []string{"s5"}, distribution.ShardsOf(execE))
 }
 
 // TestLoadBalance_ExecutorRemovedFromDestination verifies destinations are removed once they cross the lower band.
@@ -636,17 +644,18 @@ func TestLoadBalance_ExecutorRemovedFromDestination(t *testing.T) {
 		},
 		ShardStats: shardStats}
 
-	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, currentAssignments, now, log.NewNoop(), metrics.NoopScope)
+	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
-	applyMoves(t, currentAssignments, moves)
+	applyMoves(t, distribution, moves)
 
-	shardsOnA := len(currentAssignments[execA])
-	shardsOnC := len(currentAssignments[execC])
+	shardsOnA := distribution.ShardCountOf(execA)
+	shardsOnC := distribution.ShardCountOf(execC)
 
 	// execB starts as the only destination. After receiving one hot shard it exceeds
 	// the lower hysteresis band, so it should accept at most one shard this cycle.
-	assert.Len(t, currentAssignments[execB], 2, "Destination execB should gain only one shard")
+	assert.Len(t, distribution.ShardsOf(execB), 2, "Destination execB should gain only one shard")
 
 	// One of the hot sources (execA or execC) should lose a shard to execB.
 	// With multi-move planning, the remaining hot source may move a shard to the
@@ -655,17 +664,14 @@ func TestLoadBalance_ExecutorRemovedFromDestination(t *testing.T) {
 	assert.True(t, shardsOnA == 1 || shardsOnC == 1, "Either execA or execC should shed a shard")
 	assert.False(t, shardsOnA == 1 && shardsOnC == 1, "Not both execA and execC should shed a shard without receiving one")
 
-	assert.Len(t, currentAssignments[execF], 108, "Filler executor execF should be untouched")
+	assert.Len(t, distribution.ShardsOf(execF), 108, "Filler executor execF should be untouched")
 }
 
-func applyMoves(t *testing.T, assignments map[string][]string, moves []plan.Move) {
+func applyMoves(t *testing.T, distribution *assignment.Distribution, moves []assignment.Move) {
 	t.Helper()
 
 	for _, move := range moves {
-		idx := slices.Index(assignments[move.From], move.ShardID)
-		require.NotEqual(t, -1, idx, "planned move source should contain shard")
-
-		assignments[move.From] = append(assignments[move.From][:idx], assignments[move.From][idx+1:]...)
-		assignments[move.To] = append(assignments[move.To], move.ShardID)
+		err := distribution.ApplyMove(move)
+		require.NoError(t, err)
 	}
 }

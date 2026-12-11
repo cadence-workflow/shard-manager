@@ -10,8 +10,8 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	config "github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/loadbalancer/plan"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -48,7 +48,7 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 		currentAssignments         map[string][]string
 		maxDeviation               float64
 		expectedDistributionChange bool
-		expectedMoves              []plan.Move
+		expectedMoves              []assignment.Move
 	}{
 		{
 			name:                       "single executor - no rebalance",
@@ -97,7 +97,7 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 			maxDeviation:               2.0,
 			expectedDistributionChange: true,
 			// Planned move would leave exec-1 at 35.0 and exec-2 at 20.0.
-			expectedMoves: []plan.Move{{ShardID: "shard-2", From: "exec-2", To: "exec-1"}},
+			expectedMoves: []assignment.Move{{ShardID: "shard-2", From: "exec-2", To: "exec-1"}},
 		},
 		{
 			name: "coldest would become hottest - no rebalance",
@@ -125,7 +125,7 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 			maxDeviation:               2.0,
 			expectedDistributionChange: true,
 			// Planned move would leave exec-1 at 50.0 and exec-2 at 30.0.
-			expectedMoves: []plan.Move{{ShardID: "shard-3", From: "exec-2", To: "exec-1"}},
+			expectedMoves: []assignment.Move{{ShardID: "shard-3", From: "exec-2", To: "exec-1"}},
 		},
 		{
 			name: "zero load shards - no rebalance",
@@ -203,37 +203,38 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 			maxDeviation:               2.0,
 			expectedDistributionChange: true,
 			// Planned move would leave exec-1 at 30.0, exec-2 at 30.0, exec-3 at 40.0, and exec-4 at 40.0.
-			expectedMoves: []plan.Move{{ShardID: "shard-5", From: "exec-1", To: "exec-3"}},
+			expectedMoves: []assignment.Move{{ShardID: "shard-5", From: "exec-1", To: "exec-3"}},
 		}, {
 			name: "four executors - mixed load with multiple shards",
 			shardLoad: map[string]float64{
 				"shard-1": 5.0, "shard-2": 5.0,
 				"shard-3": 5.0, "shard-4": 2.0,
-				"shard-5": 25.0, "shard-6": 25.0,
+				"shard-5": 24.0, "shard-6": 25.0,
 				"shard-7": 15.0, "shard-8": 15.0,
 			},
 			currentAssignments: map[string][]string{
 				"exec-1": {"shard-1", "shard-2"}, // 10.0
 				"exec-2": {"shard-3", "shard-4"}, // 7.0
-				"exec-3": {"shard-5", "shard-6"}, // 50.0
+				"exec-3": {"shard-5", "shard-6"}, // 49.0
 				"exec-4": {"shard-7", "shard-8"}, // 30.0
 			},
 			maxDeviation:               2.0,
 			expectedDistributionChange: true,
-			// Planned move would leave exec-1 at 10.0, exec-2 at 32.0, exec-3 at 25.0, and exec-4 at 30.0.
-			expectedMoves: []plan.Move{{ShardID: "shard-6", From: "exec-3", To: "exec-2"}},
+			// Planned move would leave exec-1 at 10.0, exec-2 at 32.0, exec-3 at 24.0, and exec-4 at 30.0.
+			expectedMoves: []assignment.Move{{ShardID: "shard-6", From: "exec-3", To: "exec-2"}},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			originalAssignments := cloneAssignments(tc.currentAssignments)
+			distribution := assignment.DistributionFromShardsByExecutor(tc.currentAssignments)
+			originalDistribution := distribution.Clone()
 
 			moves, err := PlanRebalance(
 				testNaiveConfig(tc.maxDeviation),
 				testNamespace,
 				testNamespaceState(tc.shardLoad),
-				tc.currentAssignments,
+				distribution,
 				log.NewNoop(),
 				metrics.NoopScope,
 			)
@@ -241,7 +242,7 @@ func TestPlanRebalanceNaiveByReportedLoad(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.expectedDistributionChange, len(moves) > 0, "distribution change mismatch")
 			assert.Equal(t, tc.expectedMoves, moves, "planned moves mismatch")
-			assert.Equal(t, originalAssignments, tc.currentAssignments, "planner should not mutate current assignments")
+			assert.Equal(t, originalDistribution, distribution, "planner should not change the distribution")
 		})
 	}
 }
@@ -256,24 +257,17 @@ func TestPlanRebalanceEmitsMovedLoad(t *testing.T) {
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopLoadBasedMoves, int64(expectedMoveCount)).Times(1)
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, expectedMovedLoad).Times(1)
 
+	shardLoads := map[string]float64{"shard-1": 5, "shard-2": movedShardReportedLoad, "shard-3": 20}
+	distribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-1": {"shard-1"}, "exec-2": {"shard-2", "shard-3"}})
+
 	_, err := PlanRebalance(
 		testNaiveConfig(2),
 		testNamespace,
-		testNamespaceState(map[string]float64{"shard-1": 5, "shard-2": movedShardReportedLoad, "shard-3": 20}),
-		map[string][]string{"exec-1": {"shard-1"}, "exec-2": {"shard-2", "shard-3"}},
+		testNamespaceState(shardLoads),
+		distribution,
 		log.NewNoop(),
 		metricsScope,
 	)
 
 	require.NoError(t, err)
-}
-
-func cloneAssignments(assignments map[string][]string) map[string][]string {
-	cloned := make(map[string][]string, len(assignments))
-	for executorID, shardIDs := range assignments {
-		clonedShards := make([]string, len(shardIDs))
-		copy(clonedShards, shardIDs)
-		cloned[executorID] = clonedShards
-	}
-	return cloned
 }

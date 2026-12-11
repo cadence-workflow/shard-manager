@@ -260,6 +260,7 @@ func toWatchNamespaceStateResponse(state store.AssignmentSnapshot, shardNum int6
 	return &types.WatchNamespaceStateResponse{
 		Executors:          toTypesExecutorShardAssignments(state.ExecutorToShards),
 		DrainedShardKeys:   slices.Sorted(maps.Keys(state.DrainedShards)),
+		RangeAssignments:   toTypesRangeAssignments(state.RangeCover),
 		AssignmentRevision: state.AssignmentRevision,
 		ShardNum:           shardNum,
 	}

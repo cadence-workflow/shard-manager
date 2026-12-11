@@ -120,7 +120,9 @@ func (p *poller) poll(ctx context.Context) (int64, bool) {
 	// If we get a response, the version we knew was older than the server, so we apply the new state.
 	// apply does the final revision check.
 	if response.State != nil {
-		p.registry.applyPolled(response.State)
+		if _, err := p.registry.applyPolled(response.State); err != nil {
+			p.logger.Error("Failed to apply namespace state", zap.Error(err), zap.String(tag.Namespace, p.namespace))
+		}
 	}
 	return response.AssignmentRevision, true
 }

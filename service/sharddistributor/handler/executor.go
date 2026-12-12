@@ -52,7 +52,8 @@ func NewExecutorHandler(
 }
 
 func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbeatRequest) (*types.ExecutorHeartbeatResponse, error) {
-	if _, err := h.namespaces.Get(request.Namespace); err != nil {
+	ns, err := h.namespaces.Get(request.Namespace)
+	if err != nil {
 		return nil, err
 	}
 
@@ -84,6 +85,11 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 	err = h.storage.RecordHeartbeat(ctx, request.Namespace, request.ExecutorID, newHeartbeat)
 	if err != nil {
 		return nil, &types.InternalServiceError{Message: fmt.Sprintf("failed to record heartbeat: %v", err)}
+	}
+
+	// A range namespace's stored shard assignments can only be left over from a fixed one.
+	if ns.Config().Type == config.NamespaceTypeRange {
+		return &types.ExecutorHeartbeatResponse{MigrationMode: types.MigrationModeONBOARDED}, nil
 	}
 
 	h.recordShardStatistics(ctx, request, executorState.Assignment, executorState.Statistics, heartbeatTime)

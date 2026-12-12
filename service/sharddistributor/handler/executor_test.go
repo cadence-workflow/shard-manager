@@ -193,6 +193,31 @@ func TestHeartbeat(t *testing.T) {
 		assert.Equal(t, zapcore.WarnLevel, entries[0].Level)
 	})
 
+	t.Run("RangeNamespaceSendsNoShards", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
+		rangeNamespace := "test-namespace-range"
+		// A namespace switched from fixed can still have a stored assignment for the executor.
+		// The strict mocks fail if that leftover assignment is used for statistics or metrics.
+		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:          rangeNamespace,
+			ExecutorID:         executorID,
+			Status:             types.ExecutorStatusACTIVE,
+			ShardStatusReports: map[string]*types.ShardStatusReport{"shard-1": {ShardLoad: 1}},
+		}
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{
+			Assignment: &store.AssignedState{AssignedShards: makeReadyAssignedShards("shard-1"), LastUpdated: now},
+		}, nil)
+		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
+
+		response, err := handler.Heartbeat(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, &types.ExecutorHeartbeatResponse{MigrationMode: types.MigrationModeONBOARDED}, response)
+	})
+
 	// Test Case 9: Heartbeat with metadata validation failure - too many keys
 	t.Run("MetadataValidationTooManyKeys", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -784,9 +809,12 @@ func TestEmitShardAssignmentMetrics(t *testing.T) {
 func newTestExecutorNamespaces(t *testing.T) *manager.Manager {
 	t.Helper()
 	cfg := config.ShardDistribution{
-		Namespaces: []config.Namespace{{Name: "test-namespace", Type: config.NamespaceTypeFixed, ShardNum: 1}},
+		Namespaces: []config.Namespace{
+			{Name: "test-namespace", Type: config.NamespaceTypeFixed, ShardNum: 1},
+			{Name: "test-namespace-range", Type: config.NamespaceTypeRange},
+		},
 	}
-	// The executor handler only checks that a namespace exists, so it needs no cache.
+	// The executor handler reads only the namespace config, so it needs no cache.
 	return newTestManager(t, cfg, nil)
 }
 

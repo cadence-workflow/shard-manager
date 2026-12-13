@@ -1,8 +1,10 @@
 package executorclient
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/common/backoff"
 	"github.com/cadence-workflow/shard-manager/common/clock"
+	"github.com/cadence-workflow/shard-manager/common/hash"
 	"github.com/cadence-workflow/shard-manager/common/types"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon/tag"
@@ -106,6 +109,9 @@ type executorImpl[SP ShardProcessor] struct {
 	enabled               func() bool
 	metadata              syncExecutorMetadata
 	drainObserver         clientcommon.DrainSignalObserver
+	// Ranges from the last heartbeat response, which the server sends sorted by lower bound.
+	// Nil while drained or stopped. Guarded by assignmentMutex.
+	ownedRanges []*types.RangeAssignment
 }
 
 func (e *executorImpl[SP]) Start(ctx context.Context) {
@@ -135,16 +141,19 @@ func (e *executorImpl[SP]) GetShardProcess(ctx context.Context, shardID string) 
 		return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
 	}
 
+	if processor, ok := e.getOrCreateOwnedProcessor(ctx, shardID); ok {
+		return processor, nil
+	}
+
 	// Do a heartbeat and check again
 	if err := e.heartbeatAndUpdateAssignment(ctx, shardID); err != nil {
 		return zero, fmt.Errorf("heartbeat and assign shards: %w", err)
 	}
 
-	shardProcess, ok := e.managedProcessors.Load(shardID)
-	if !ok {
-		return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
+	if processor, ok := e.getOrCreateOwnedProcessor(ctx, shardID); ok {
+		return processor, nil
 	}
-	return shardProcess.processor, nil
+	return zero, fmt.Errorf("%w for shard ID: %s", ErrShardProcessNotFound, shardID)
 }
 
 // drainChannel returns the drain signal channel, or nil if no observer is configured.
@@ -215,15 +224,15 @@ func (e *executorImpl[SP]) waitForUndrain(ctx context.Context) bool {
 }
 
 func (e *executorImpl[SP]) heartbeatAndUpdateAssignment(ctx context.Context, shardID string) error {
-	assignments, err := e.heartbeater.Heartbeat(ctx, shardID)
+	response, err := e.heartbeater.Heartbeat(ctx, shardID)
 	if err != nil {
 		return err
 	}
-	e.updateShardAssignmentMetered(ctx, assignments)
+	e.updateAssignmentMetered(ctx, response)
 	return nil
 }
 
-func (e *executorImpl[SP]) updateShardAssignmentMetered(ctx context.Context, shardAssignment map[string]*types.ShardAssignment) {
+func (e *executorImpl[SP]) updateAssignmentMetered(ctx context.Context, response *types.ExecutorHeartbeatResponse) {
 	e.assignmentMutex.Lock()
 	defer e.assignmentMutex.Unlock()
 
@@ -232,7 +241,65 @@ func (e *executorImpl[SP]) updateShardAssignmentMetered(ctx context.Context, sha
 		Histogram(metricsconstants.ShardDistributorExecutorAssignLoopLatency, metricsconstants.ShardDistributorExecutorAssignLoopLatencyBuckets).
 		RecordDuration(e.timeSource.Since(startTime))
 
-	e.updateShardAssignment(ctx, shardAssignment)
+	e.ownedRanges = response.RangeAssignments
+	if len(response.RangeAssignments) > 0 {
+		e.updateRangeAssignment(response.RangeAssignments)
+		return
+	}
+	e.updateShardAssignment(ctx, response.ShardAssignments)
+}
+
+// updateRangeAssignment only stops processors, since the keys in a range are unknown until requested.
+// The caller must hold assignmentMutex.
+func (e *executorImpl[SP]) updateRangeAssignment(ranges []*types.RangeAssignment) {
+	e.managedProcessors.Range(func(key string, _ *managedProcessor[SP]) bool {
+		if !rangesContain(ranges, hash.Fingerprint64String(key)) {
+			e.stopManagerProcessor(key)
+		}
+		return true
+	})
+}
+
+// getOrCreateOwnedProcessor creates a processor only for a key in an owned range, since shard
+// processors start when their shard is assigned.
+func (e *executorImpl[SP]) getOrCreateOwnedProcessor(ctx context.Context, key string) (SP, bool) {
+	e.assignmentMutex.Lock()
+	defer e.assignmentMutex.Unlock()
+
+	if len(e.ownedRanges) > 0 {
+		return e.getOrCreateRangeProcessor(ctx, key)
+	}
+	return e.loadProcessor(key)
+}
+
+// getOrCreateRangeProcessor reports false when no owned range contains the key, or when the key's
+// processor cannot be created. The caller must hold assignmentMutex.
+func (e *executorImpl[SP]) getOrCreateRangeProcessor(ctx context.Context, key string) (SP, bool) {
+	// Spectators route a key by this hash, so the ownership check must use it too.
+	if !rangesContain(e.ownedRanges, hash.Fingerprint64String(key)) {
+		var zero SP
+		return zero, false
+	}
+	e.addManagerProcessor(ctx, key)
+	return e.loadProcessor(key)
+}
+
+func (e *executorImpl[SP]) loadProcessor(key string) (SP, bool) {
+	managed, ok := e.managedProcessors.Load(key)
+	if !ok {
+		var zero SP
+		return zero, false
+	}
+	return managed.processor, true
+}
+
+// rangesContain reports whether hashed falls in any of the ranges.
+// The ranges must be sorted by lower bound and must not overlap.
+func rangesContain(ranges []*types.RangeAssignment, hashed []byte) bool {
+	i, found := slices.BinarySearchFunc(ranges, hashed, func(r *types.RangeAssignment, target []byte) int {
+		return bytes.Compare(r.Range.LowInclusive, target)
+	})
+	return found || (i > 0 && ranges[i-1].Range.Contains(hashed))
 }
 
 func (e *executorImpl[SP]) GetShardStatusReports() map[string]*types.ShardStatusReport {
@@ -279,6 +346,11 @@ func (e *executorImpl[SP]) updateShardAssignment(ctx context.Context, shardAssig
 }
 
 func (e *executorImpl[SP]) stopShardProcessors() {
+	e.assignmentMutex.Lock()
+	// No periodic heartbeat runs while drained or stopped, so GetShardProcess must not use these ranges.
+	e.ownedRanges = nil
+	e.assignmentMutex.Unlock()
+
 	// Synchronous: collect each per-shard done channel and block until all
 	// Stop() calls finish.
 	var doneChans []<-chan struct{}

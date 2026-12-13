@@ -52,7 +52,7 @@ func asyncHeartbeat(t *testing.T, wg *sync.WaitGroup, m *Manager, shardID string
 		defer wg.Done()
 		result, err := m.Heartbeat(context.Background(), shardID)
 		assert.NoError(t, err)
-		assert.Contains(t, result, shardID)
+		assert.Contains(t, result.ShardAssignments, shardID)
 	}()
 }
 
@@ -69,7 +69,7 @@ func TestManager_SingleCaller(t *testing.T) {
 
 	result, err := m.Heartbeat(context.Background(), "")
 	require.NoError(t, err)
-	assert.Equal(t, expected, result)
+	assert.Equal(t, expected, result.ShardAssignments)
 	assert.Equal(t, int32(1), rpcCount.Load())
 }
 

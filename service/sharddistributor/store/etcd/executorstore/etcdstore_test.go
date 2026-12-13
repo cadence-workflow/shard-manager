@@ -135,6 +135,48 @@ func TestRecordHeartbeat_PersistsHostMetadata(t *testing.T) {
 	assert.Equal(t, "host-name", got.HostMetadata.HostName)
 }
 
+func TestRecordHeartbeat_PersistsTags(t *testing.T) {
+	tc := testhelper.SetupStoreTestCluster(t)
+	executorStore := createStore(t, tc)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC()
+	executorID := "executor-tags"
+	tags := map[string]string{"zone": "zone-1"}
+	taggedHeartbeat := store.HeartbeatState{
+		LastHeartbeat: now,
+		Status:        types.ExecutorStatusACTIVE,
+		Tags:          tags,
+	}
+
+	err := executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, taggedHeartbeat)
+	require.NoError(t, err)
+
+	tagsKey := etcdkeys.BuildExecutorKey(tc.EtcdPrefix, tc.Namespace, executorID, etcdkeys.ExecutorTagsKey)
+	resp, err := tc.Client.Get(ctx, tagsKey)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), resp.Count)
+	assert.JSONEq(t, `{"zone":"zone-1"}`, string(resp.Kvs[0].Value))
+
+	executorState, err := executorStore.GetExecutorState(ctx, tc.Namespace, executorID)
+	require.NoError(t, err)
+	assert.Equal(t, tags, executorState.Heartbeat.Tags)
+
+	// A heartbeat without tags leaves the stored tags untouched.
+	untaggedHeartbeat := store.HeartbeatState{
+		LastHeartbeat: now.Add(time.Second),
+		Status:        types.ExecutorStatusACTIVE,
+	}
+	err = executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, untaggedHeartbeat)
+	require.NoError(t, err)
+
+	state, err := executorStore.GetState(ctx, tc.Namespace)
+	require.NoError(t, err)
+	assert.Equal(t, tags, state.Executors[executorID].Tags)
+}
+
 func TestRecordHeartbeat_NoCompression(t *testing.T) {
 	tc := testhelper.SetupStoreTestCluster(t)
 

@@ -106,6 +106,14 @@ func (s *executorStoreImpl) RecordHeartbeat(ctx context.Context, namespace, exec
 		hostMetadataKey := etcdkeys.BuildExecutorKey(s.prefix, namespace, executorID, etcdkeys.ExecutorHostMetadataKey)
 		ops = append(ops, clientv3.OpPut(hostMetadataKey, string(hostMetadataData)))
 	}
+	if len(request.Tags) > 0 {
+		tagsData, err := json.Marshal(request.Tags)
+		if err != nil {
+			return fmt.Errorf("marshal tags: %w", err)
+		}
+		tagsKey := etcdkeys.BuildExecutorKey(s.prefix, namespace, executorID, etcdkeys.ExecutorTagsKey)
+		ops = append(ops, clientv3.OpPut(tagsKey, string(tagsData)))
+	}
 
 	// Metadata reaches spectators, so a heartbeat that changes it also moves the assignment version.
 	// A value compare fails on a missing key, so new metadata moves it too.
@@ -192,6 +200,7 @@ func heartbeatFromParsed(executorData *etcdtypes.ParsedExecutorData) store.Heart
 		ReportedShards: executorData.ReportedShards,
 		Metadata:       executorData.Metadata,
 		HostMetadata:   executorData.HostMetadata,
+		Tags:           executorData.Tags,
 	}
 }
 

@@ -133,4 +133,5 @@ type ParsedExecutorData struct {
 	Metadata       map[string]string
 	Statistics     map[string]store.ShardStatistics
 	HostMetadata   *types.HostMetadata
+	Tags           map[string]string
 }

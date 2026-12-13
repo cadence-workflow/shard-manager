@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"time"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -23,6 +25,9 @@ const (
 	_maxMetadataKeyLength = 128
 	_maxMetadataValueSize = 512 * 1024 // 512KB
 )
+
+// Tag keys and values are limited to characters that are safe in an etcd path segment.
+var _tagCharacters = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 type executor struct {
 	logger        log.Logger
@@ -70,15 +75,25 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 		ReportedShards: request.ShardStatusReports,
 		Metadata:       request.GetMetadata(),
 		HostMetadata:   normalizeHostMetadata(request.GetHostMetadata()),
-	}
-	// Host metadata is stable for an executor. RecordHeartbeat leaves a nil
-	// value untouched, so omit it when the stored hostname already matches.
-	if executorState.Heartbeat != nil && executorState.Heartbeat.Hostname() == newHeartbeat.Hostname() {
-		newHeartbeat.HostMetadata = nil
+		Tags:           request.GetTags(),
 	}
 
 	if err := validateMetadata(newHeartbeat.Metadata); err != nil {
 		return nil, types.BadRequestError{Message: fmt.Sprintf("invalid metadata: %s", err)}
+	}
+	if err := validateTags(newHeartbeat.Tags); err != nil {
+		return nil, types.BadRequestError{Message: fmt.Sprintf("invalid tags: %s", err)}
+	}
+
+	// Host metadata and tags are stable for an executor. RecordHeartbeat leaves
+	// nil values untouched, so omit the ones that are already stored.
+	if stored := executorState.Heartbeat; stored != nil {
+		if stored.Hostname() == newHeartbeat.Hostname() {
+			newHeartbeat.HostMetadata = nil
+		}
+		if maps.Equal(stored.Tags, newHeartbeat.Tags) {
+			newHeartbeat.Tags = nil
+		}
 	}
 
 	err = h.storage.RecordHeartbeat(ctx, request.Namespace, request.ExecutorID, newHeartbeat)
@@ -205,6 +220,16 @@ func validateMetadata(metadata map[string]string) error {
 
 		if len(value) > _maxMetadataValueSize {
 			return fmt.Errorf("metadata value for key %q has size %d bytes, which exceeds the maximum of %d bytes", key, len(value), _maxMetadataValueSize)
+		}
+	}
+
+	return nil
+}
+
+func validateTags(tags map[string]string) error {
+	for key, value := range tags {
+		if !_tagCharacters.MatchString(key) || !_tagCharacters.MatchString(value) {
+			return fmt.Errorf("tag %q=%q: keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'", key, value)
 		}
 	}
 

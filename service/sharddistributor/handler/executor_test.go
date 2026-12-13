@@ -41,6 +41,7 @@ func TestHeartbeat(t *testing.T) {
 			HostMetadata: &types.HostMetadata{
 				HostName: "host-name",
 			},
+			Tags: map[string]string{"zone": "zone-1"},
 		}
 
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{}, store.ErrExecutorNotFound)
@@ -48,6 +49,7 @@ func TestHeartbeat(t *testing.T) {
 			LastHeartbeat: now,
 			Status:        types.ExecutorStatusACTIVE,
 			HostMetadata:  &types.HostMetadata{HostName: "host-name"},
+			Tags:          map[string]string{"zone": "zone-1"},
 		})
 		_, err := handler.Heartbeat(ctx, req)
 		require.NoError(t, err)
@@ -299,6 +301,125 @@ func TestHeartbeat(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("SkipsUnchangedTags", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
+		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:  namespace,
+			ExecutorID: executorID,
+			Status:     types.ExecutorStatusACTIVE,
+			Tags:       map[string]string{"zone": "zone-1"},
+		}
+
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
+			Heartbeat: &store.HeartbeatState{
+				Tags: map[string]string{"zone": "zone-1"},
+			},
+		}, nil)
+		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
+			LastHeartbeat: now,
+			Status:        types.ExecutorStatusACTIVE,
+		})
+
+		_, err := handler.Heartbeat(ctx, req)
+		require.NoError(t, err)
+	})
+
+	t.Run("RewritesChangedTags", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
+		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:  namespace,
+			ExecutorID: executorID,
+			Status:     types.ExecutorStatusACTIVE,
+			Tags:       map[string]string{"zone": "zone-2"},
+		}
+
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
+			Heartbeat: &store.HeartbeatState{
+				Tags: map[string]string{"zone": "zone-1"},
+			},
+		}, nil)
+		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
+			LastHeartbeat: now,
+			Status:        types.ExecutorStatusACTIVE,
+			Tags:          map[string]string{"zone": "zone-2"},
+		})
+
+		_, err := handler.Heartbeat(ctx, req)
+		require.NoError(t, err)
+	})
+
+	t.Run("RejectsInvalidTags", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
+		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:  namespace,
+			ExecutorID: executorID,
+			Status:     types.ExecutorStatusACTIVE,
+			Tags:       map[string]string{"zone": "zone/1"},
+		}
+
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{}, store.ErrExecutorNotFound)
+
+		_, err := handler.Heartbeat(ctx, req)
+		require.Equal(t, types.BadRequestError{Message: `invalid tags: tag "zone"="zone/1": keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'`}, err)
+	})
+}
+
+func TestValidateTags(t *testing.T) {
+	rule := "keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'"
+
+	tests := []struct {
+		name    string
+		tags    map[string]string
+		wantErr string
+	}{
+		{
+			name: "when there are no tags, it accepts them",
+			tags: nil,
+		},
+		{
+			name: "when a key and value use every allowed kind of character, it accepts them",
+			tags: map[string]string{"Zone_1.a-b": "Zone_1.a-b"},
+		},
+		{
+			name:    "when a key is empty, it rejects them",
+			tags:    map[string]string{"": "zone-1"},
+			wantErr: `tag ""="zone-1": ` + rule,
+		},
+		{
+			name:    "when a key contains a path separator, it rejects them",
+			tags:    map[string]string{"zone/name": "zone-1"},
+			wantErr: `tag "zone/name"="zone-1": ` + rule,
+		},
+		{
+			name:    "when a value is empty, it rejects them",
+			tags:    map[string]string{"zone": ""},
+			wantErr: `tag "zone"="": ` + rule,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateTags(tt.tags)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestValidateMetadata(t *testing.T) {

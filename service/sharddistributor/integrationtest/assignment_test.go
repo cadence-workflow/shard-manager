@@ -2,10 +2,6 @@ package integrationtest
 
 import (
 	"testing"
-	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/testcluster"
 )
@@ -26,9 +22,7 @@ func TestSecondExecutorReceivesShardsWhenJoining(t *testing.T) {
 	firstExecutor.WaitForShardCount(t, numShards)
 
 	secondExecutor := cluster.StartExecutor(t, "host-2")
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		assert.NotEmpty(collect, secondExecutor.RunningShards(), "expected executor %s to run at least one shard", secondExecutor.ID())
-	}, 30*time.Second, 50*time.Millisecond)
+	secondExecutor.WaitForAnyShard(t)
 
 	cluster.WaitForAllShardsRunning(t, firstExecutor, secondExecutor)
 }

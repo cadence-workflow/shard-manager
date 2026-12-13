@@ -15,7 +15,6 @@ func TestNextAssignmentStep(t *testing.T) {
 		name                string
 		storedShards        map[string][]string
 		plannedShards       map[string][]string
-		executorsToRewrite  map[string]struct{}
 		staleExecutors      map[string]struct{}
 		maxChangedExecutors int
 
@@ -32,7 +31,6 @@ func TestNextAssignmentStep(t *testing.T) {
 				"exec-a":   {"shard-1", "shard-2"},
 				"exec-new": nil,
 			},
-			executorsToRewrite:  map[string]struct{}{"exec-new": {}},
 			staleExecutors:      map[string]struct{}{"exec-stale": {}},
 			maxChangedExecutors: 3,
 
@@ -73,7 +71,6 @@ func TestNextAssignmentStep(t *testing.T) {
 				"exec-b":   {"shard-1"},
 				"exec-new": nil,
 			},
-			executorsToRewrite:  map[string]struct{}{"exec-new": {}},
 			maxChangedExecutors: 2,
 
 			expectedWrittenShards: map[string][]string{
@@ -82,7 +79,7 @@ func TestNextAssignmentStep(t *testing.T) {
 			},
 		},
 		{
-			name: "a stale executor is deleted in the round that empties it",
+			name: "a stale executor is deleted in the step that empties it",
 			storedShards: map[string][]string{
 				"exec-a":     nil,
 				"exec-c":     {"shard-2"},
@@ -112,7 +109,6 @@ func TestNextAssignmentStep(t *testing.T) {
 			step := nextAssignmentStep(
 				storedDistribution,
 				plannedDistribution,
-				tc.executorsToRewrite,
 				tc.staleExecutors,
 				tc.maxChangedExecutors,
 			)
@@ -136,7 +132,7 @@ func TestNextAssignmentStep_StaleExecutorKeepsTheShardsThatDoNotFit(t *testing.T
 	staleExecutors := map[string]struct{}{"exec-stale": {}}
 	maxChangedExecutors := 2
 
-	step := nextAssignmentStep(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors)
+	step := nextAssignmentStep(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
 
 	// Either move fits on its own, and the one that does not stays on the stale executor.
 	assert.Empty(t, step.executorsToDelete, "the stale executor still holds a shard")
@@ -164,7 +160,7 @@ func TestSplitIntoSteps(t *testing.T) {
 	staleExecutors := map[string]struct{}{"exec-stale": {}}
 	maxChangedExecutors := 2
 
-	steps := splitIntoSteps(storedDistribution, plannedDistribution, nil, staleExecutors, maxChangedExecutors)
+	steps := splitIntoSteps(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
 
 	require.Len(t, steps, 4)
 	var deletedExecutors []string
@@ -189,7 +185,7 @@ func TestSplitIntoSteps_WritesExecutorsThePlanAdds(t *testing.T) {
 		"exec-new": nil,
 	})
 
-	steps := splitIntoSteps(storedDistribution, plannedDistribution, nil, nil, 10)
+	steps := splitIntoSteps(storedDistribution, plannedDistribution, nil, 10)
 
 	require.Len(t, steps, 1)
 	assert.Equal(t, []string{"exec-new"}, steps[0].executorsToWrite, "the new executor should get an assigned state without shards")

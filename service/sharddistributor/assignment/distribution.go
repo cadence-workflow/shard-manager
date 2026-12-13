@@ -113,6 +113,7 @@ func (d *Distribution) Assign(shardID, executorID string) {
 	d.ownerByShard[shardID] = executorID
 }
 
+// Unassign leaves the shard without an owner. It does nothing for a shard that has none.
 func (d *Distribution) Unassign(shardID string) {
 	owner, ok := d.ownerByShard[shardID]
 	if !ok {

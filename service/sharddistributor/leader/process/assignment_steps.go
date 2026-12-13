@@ -2,6 +2,7 @@ package process
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 )
@@ -40,29 +41,38 @@ func (c shardChange) affectedExecutors() []string {
 	return affectedExecutors
 }
 
-// changedExecutorBudget counts the executors a step changes, up to what one AssignShards request holds.
-// An executor counts once, however many of its shards change.
-type changedExecutorBudget struct {
-	changedExecutors    map[string]struct{}
+// changedExecutorSet holds the executors a step changes, at most as many as one AssignShards request holds.
+type changedExecutorSet struct {
+	executorIDs         map[string]struct{}
 	maxChangedExecutors int
 }
 
-// tryMarkExecutorsChanged counts the executors only if they all fit within the budget, and returns
-// whether they did.
-func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) bool {
-	executorsAfterAdd := len(b.changedExecutors)
+// tryAdd adds the executors only if they all fit, and returns whether they did.
+func (s *changedExecutorSet) tryAdd(executorIDs ...string) bool {
+	executorsAfterAdd := len(s.executorIDs)
 	for _, executorID := range executorIDs {
-		if _, alreadyCounted := b.changedExecutors[executorID]; !alreadyCounted {
+		if _, alreadyAdded := s.executorIDs[executorID]; !alreadyAdded {
 			executorsAfterAdd++
 		}
 	}
-	if executorsAfterAdd > b.maxChangedExecutors {
+	if executorsAfterAdd > s.maxChangedExecutors {
 		return false
 	}
 	for _, executorID := range executorIDs {
-		b.changedExecutors[executorID] = struct{}{}
+		s.executorIDs[executorID] = struct{}{}
 	}
 	return true
+}
+
+func (s *changedExecutorSet) without(excludedExecutorIDs []string) []string {
+	var remainingExecutorIDs []string
+	for executorID := range s.executorIDs {
+		isExcluded := slices.Contains(excludedExecutorIDs, executorID)
+		if !isExcluded {
+			remainingExecutorIDs = append(remainingExecutorIDs, executorID)
+		}
+	}
+	return remainingExecutorIDs
 }
 
 // splitIntoSteps returns the steps that move storedDistribution to plannedDistribution, each changing at
@@ -71,18 +81,15 @@ func (b *changedExecutorBudget) tryMarkExecutorsChanged(executorIDs ...string) b
 func splitIntoSteps(
 	storedDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
-	executorsToRewrite map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
 ) []assignmentStep {
 	currentDistribution := storedDistribution
-	remainingRewrites := findAddedExecutors(storedDistribution, plannedDistribution)
-	maps.Copy(remainingRewrites, executorsToRewrite)
 	remainingStaleExecutors := maps.Clone(staleExecutors)
 
 	var steps []assignmentStep
 	for {
-		step := nextAssignmentStep(currentDistribution, plannedDistribution, remainingRewrites, remainingStaleExecutors, maxChangedExecutors)
+		step := nextAssignmentStep(currentDistribution, plannedDistribution, remainingStaleExecutors, maxChangedExecutors)
 		stepChangesNothing := len(step.executorsToWrite) == 0 && len(step.executorsToDelete) == 0
 		if stepChangesNothing {
 			return steps
@@ -90,9 +97,6 @@ func splitIntoSteps(
 		steps = append(steps, step)
 
 		currentDistribution = step.distribution
-		for _, executorID := range step.executorsToWrite {
-			delete(remainingRewrites, executorID)
-		}
 		for _, executorID := range step.executorsToDelete {
 			delete(remainingStaleExecutors, executorID)
 		}
@@ -100,75 +104,65 @@ func splitIntoSteps(
 }
 
 // nextAssignmentStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors. Shard changes get the budget first, then executors to rewrite, then stale executors
+// maxChangedExecutors. Shard changes are fitted first, then executors the plan adds, then stale executors
 // that hold no shards.
 func nextAssignmentStep(
 	currentDistribution *assignment.Distribution,
 	plannedDistribution *assignment.Distribution,
-	executorsToRewrite map[string]struct{},
 	staleExecutors map[string]struct{},
 	maxChangedExecutors int,
 ) assignmentStep {
 	shardChanges := findShardChanges(currentDistribution, plannedDistribution)
-	prioritizedChanges := shardsWithoutOwnerFirst(shardChanges, plannedDistribution)
+	prioritizedChanges := shardsWithoutOwnerInPlanFirst(shardChanges, plannedDistribution)
+	addedExecutors := findAddedExecutors(currentDistribution, plannedDistribution)
 
 	nextDistribution := currentDistribution.Clone()
-	budget := changedExecutorBudget{
-		changedExecutors:    make(map[string]struct{}),
+	changedExecutors := changedExecutorSet{
+		executorIDs:         make(map[string]struct{}),
 		maxChangedExecutors: maxChangedExecutors,
 	}
+
 	for _, change := range prioritizedChanges {
-		if budget.tryMarkExecutorsChanged(change.affectedExecutors()...) {
+		changeFitsInStep := changedExecutors.tryAdd(change.affectedExecutors()...)
+		if changeFitsInStep {
 			change.applyTo(nextDistribution)
 		}
 	}
 
-	for executorID := range executorsToRewrite {
-		if budget.tryMarkExecutorsChanged(executorID) {
+	for _, executorID := range addedExecutors {
+		executorFitsInStep := changedExecutors.tryAdd(executorID)
+		if executorFitsInStep {
 			nextDistribution.AddExecutor(executorID)
 		}
 	}
 
-	// A stale executor can only be deleted once it holds no shards, or its shards would lose their owner.
-	deletableExecutors := executorsWithoutShards(staleExecutors, nextDistribution)
-	for executorID := range deletableExecutors {
-		budget.tryMarkExecutorsChanged(executorID)
-	}
-
-	var executorsToWrite, executorsToDelete []string
-	for executorID := range budget.changedExecutors {
-		if _, deletable := deletableExecutors[executorID]; deletable {
+	var executorsToDelete []string
+	for executorID := range staleExecutors {
+		if nextDistribution.ShardCountOf(executorID) > 0 {
+			continue
+		}
+		deletionFitsInStep := changedExecutors.tryAdd(executorID)
+		if deletionFitsInStep {
 			executorsToDelete = append(executorsToDelete, executorID)
-		} else {
-			executorsToWrite = append(executorsToWrite, executorID)
 		}
 	}
-	step := assignmentStep{
+
+	executorsToWrite := changedExecutors.without(executorsToDelete)
+	return assignmentStep{
 		distribution:      nextDistribution,
 		executorsToWrite:  executorsToWrite,
 		executorsToDelete: executorsToDelete,
 	}
-	return step
 }
 
-func findAddedExecutors(currentDistribution, plannedDistribution *assignment.Distribution) map[string]struct{} {
-	addedExecutors := make(map[string]struct{})
+func findAddedExecutors(currentDistribution, plannedDistribution *assignment.Distribution) []string {
+	var addedExecutors []string
 	for _, executorID := range plannedDistribution.Executors() {
 		if !currentDistribution.HasExecutor(executorID) {
-			addedExecutors[executorID] = struct{}{}
+			addedExecutors = append(addedExecutors, executorID)
 		}
 	}
 	return addedExecutors
-}
-
-func executorsWithoutShards(executorIDs map[string]struct{}, distribution *assignment.Distribution) map[string]struct{} {
-	withoutShards := make(map[string]struct{})
-	for executorID := range executorIDs {
-		if distribution.ShardCountOf(executorID) == 0 {
-			withoutShards[executorID] = struct{}{}
-		}
-	}
-	return withoutShards
 }
 
 // findShardChanges returns a change for every shard whose planned owner differs from its current owner.
@@ -204,19 +198,18 @@ func findShardChanges(currentDistribution, plannedDistribution *assignment.Distr
 	return shardChanges
 }
 
-func shardsWithoutOwnerFirst(shardChanges []shardChange, plannedDistribution *assignment.Distribution) []shardChange {
-	var changesWithoutOwner, changesWithOwner []shardChange
+func shardsWithoutOwnerInPlanFirst(shardChanges []shardChange, plannedDistribution *assignment.Distribution) []shardChange {
+	var changesWithoutOwnerInPlan, changesWithOwnerInPlan []shardChange
 	for _, change := range shardChanges {
-		if hasOwnerInPlan(change, plannedDistribution) {
-			changesWithOwner = append(changesWithOwner, change)
+		if currentOwnerIsInPlan(change, plannedDistribution) {
+			changesWithOwnerInPlan = append(changesWithOwnerInPlan, change)
 		} else {
-			changesWithoutOwner = append(changesWithoutOwner, change)
+			changesWithoutOwnerInPlan = append(changesWithoutOwnerInPlan, change)
 		}
 	}
-	prioritizedChanges := append(changesWithoutOwner, changesWithOwner...)
-	return prioritizedChanges
+	return append(changesWithoutOwnerInPlan, changesWithOwnerInPlan...)
 }
 
-func hasOwnerInPlan(change shardChange, plannedDistribution *assignment.Distribution) bool {
+func currentOwnerIsInPlan(change shardChange, plannedDistribution *assignment.Distribution) bool {
 	return change.from != "" && plannedDistribution.HasExecutor(change.from)
 }

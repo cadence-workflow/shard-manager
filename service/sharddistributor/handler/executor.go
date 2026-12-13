@@ -89,7 +89,15 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 
 	// A range namespace's stored shard assignments can only be left over from a fixed one.
 	if ns.Config().Type == config.NamespaceTypeRange {
-		return &types.ExecutorHeartbeatResponse{MigrationMode: types.MigrationModeONBOARDED}, nil
+		cover := ns.Cache().GetShardAssignments().RangeCover
+		if cover == nil {
+			// A successful response lists everything the executor owns, so an empty one would drop its ranges.
+			return nil, &types.InternalServiceError{Message: "no range cover: none is stored yet, or this host has not loaded it"}
+		}
+		return &types.ExecutorHeartbeatResponse{
+			RangeAssignments: toTypesRangeAssignmentsFromSlice(ownedRanges(cover, request.ExecutorID)),
+			MigrationMode:    types.MigrationModeONBOARDED,
+		}, nil
 	}
 
 	h.recordShardStatistics(ctx, request, executorState.Assignment, executorState.Statistics, heartbeatTime)
@@ -238,6 +246,17 @@ func filterNewlyAssignedShardIDs(previousHeartbeat *store.HeartbeatState, assign
 	}
 
 	return newAssignedShardIDs
+}
+
+// ownedRanges returns the executor's ranges in cover order.
+func ownedRanges(cover *store.RangeCover, executorID string) []*store.RangeAssignment {
+	var owned []*store.RangeAssignment
+	for _, r := range cover.Ranges() {
+		if r.ExecutorID == executorID {
+			owned = append(owned, r)
+		}
+	}
+	return owned
 }
 
 func shardInReportedShards(reportedShards map[string]*types.ShardStatusReport, shardID string) bool {

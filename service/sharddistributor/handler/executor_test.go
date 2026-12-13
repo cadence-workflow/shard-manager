@@ -16,6 +16,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/metrics"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/cache"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
@@ -24,6 +25,7 @@ import (
 func TestHeartbeat(t *testing.T) {
 	ctx := context.Background()
 	namespace := "test-namespace"
+	rangeNamespace := "test-namespace-range"
 	executorID := "test-executor"
 	now := time.Now().UTC()
 
@@ -158,7 +160,7 @@ func TestHeartbeat(t *testing.T) {
 		mockStore := store.NewMockStore(ctrl)
 		mockTimeSource := clock.NewMockedTimeSourceAt(now)
 		logger, logs := testlogger.NewObserved(t)
-		handler := NewExecutorHandler(logger, newTestExecutorNamespaces(t), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NoopClient)
+		handler := NewExecutorHandler(logger, newTestExecutorNamespaces(t, nil), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NoopClient)
 
 		const assignmentModRevision = int64(42)
 		reports := map[string]*types.ShardStatusReport{
@@ -193,14 +195,49 @@ func TestHeartbeat(t *testing.T) {
 		assert.Equal(t, zapcore.WarnLevel, entries[0].Level)
 	})
 
-	t.Run("RangeNamespaceSendsNoShards", func(t *testing.T) {
+	t.Run("RangeNamespaceWithoutCover", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockStore := store.NewMockStore(ctrl)
+		mockCache := cache.NewMockShardCache(ctrl)
 		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		rangeNamespace := "test-namespace-range"
+		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t, mockCache), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:  rangeNamespace,
+			ExecutorID: executorID,
+			Status:     types.ExecutorStatusACTIVE,
+		}
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{}, nil)
+		// The heartbeat is recorded even without a cover, since the leader needs it to create one.
+		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
+		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{})
+
+		_, err := handler.Heartbeat(ctx, req)
+		require.ErrorAs(t, err, new(*types.InternalServiceError))
+	})
+
+	t.Run("RangeNamespaceSendsOwnedRanges", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockCache := cache.NewMockShardCache(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
 		// A namespace switched from fixed can still have a stored assignment for the executor.
 		// The strict mocks fail if that leftover assignment is used for statistics or metrics.
-		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
+		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t, mockCache), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
+
+		split, top := []byte{0x80, 0, 0, 0, 0, 0, 0, 0}, []byte{0xc0, 0, 0, 0, 0, 0, 0, 0}
+		low, err := types.NewRange(make([]byte, 8), split)
+		require.NoError(t, err)
+		mid, err := types.NewRange(split, top)
+		require.NoError(t, err)
+		high, err := types.NewFinalRange(top)
+		require.NoError(t, err)
+		cover, err := store.NewRangeCover([]*store.RangeAssignment{
+			{ID: "range-1", Range: low, ExecutorID: executorID, Status: types.AssignmentStatusREADY},
+			{ID: "range-2", Range: mid, ExecutorID: "other-executor", Status: types.AssignmentStatusREADY},
+			{ID: "range-3", Range: high, ExecutorID: executorID, Status: types.AssignmentStatusREADY},
+		})
+		require.NoError(t, err)
 
 		req := &types.ExecutorHeartbeatRequest{
 			Namespace:          rangeNamespace,
@@ -212,10 +249,44 @@ func TestHeartbeat(t *testing.T) {
 			Assignment: &store.AssignedState{AssignedShards: makeReadyAssignedShards("shard-1"), LastUpdated: now},
 		}, nil)
 		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
+		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{RangeCover: cover})
 
 		response, err := handler.Heartbeat(ctx, req)
 		require.NoError(t, err)
-		assert.Equal(t, &types.ExecutorHeartbeatResponse{MigrationMode: types.MigrationModeONBOARDED}, response)
+		assert.Equal(t, &types.ExecutorHeartbeatResponse{
+			RangeAssignments: []*types.RangeAssignment{
+				{ID: "range-1", Range: low, ExecutorID: executorID, Status: types.AssignmentStatusREADY},
+				{ID: "range-3", Range: high, ExecutorID: executorID, Status: types.AssignmentStatusREADY},
+			},
+			MigrationMode: types.MigrationModeONBOARDED,
+		}, response)
+	})
+
+	t.Run("RangeNamespaceOwnsNoRanges", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockStore := store.NewMockStore(ctrl)
+		mockCache := cache.NewMockShardCache(ctrl)
+		mockTimeSource := clock.NewMockedTimeSourceAt(now)
+		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t, mockCache), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
+
+		whole, err := types.NewFinalRange(make([]byte, 8))
+		require.NoError(t, err)
+		cover, err := store.NewRangeCover([]*store.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "other-executor", Status: types.AssignmentStatusREADY}})
+		require.NoError(t, err)
+
+		req := &types.ExecutorHeartbeatRequest{
+			Namespace:  rangeNamespace,
+			ExecutorID: executorID,
+			Status:     types.ExecutorStatusACTIVE,
+		}
+		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{}, nil)
+		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
+		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{RangeCover: cover})
+
+		// An executor that lost its last range must get an empty answer, since an error makes it keep the range.
+		response, err := handler.Heartbeat(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, &types.ExecutorHeartbeatResponse{RangeAssignments: []*types.RangeAssignment{}, MigrationMode: types.MigrationModeONBOARDED}, response)
 	})
 
 	// Test Case 9: Heartbeat with metadata validation failure - too many keys
@@ -806,7 +877,8 @@ func TestEmitShardAssignmentMetrics(t *testing.T) {
 	}
 }
 
-func newTestExecutorNamespaces(t *testing.T) *manager.Manager {
+// Only the range namespace reads mockCache, so tests of the fixed namespace can pass nil.
+func newTestExecutorNamespaces(t *testing.T, mockCache *cache.MockShardCache) *manager.Manager {
 	t.Helper()
 	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{
@@ -814,15 +886,14 @@ func newTestExecutorNamespaces(t *testing.T) *manager.Manager {
 			{Name: "test-namespace-range", Type: config.NamespaceTypeRange},
 		},
 	}
-	// The executor handler reads only the namespace config, so it needs no cache.
-	return newTestManager(t, cfg, nil)
+	return newTestManager(t, cfg, mockCache)
 }
 
 func newTestExecutorHandler(t *testing.T, storage store.Store, timeSource clock.TimeSource) Executor {
 	t.Helper()
 	return NewExecutorHandler(
 		testlogger.New(t),
-		newTestExecutorNamespaces(t),
+		newTestExecutorNamespaces(t, nil),
 		storage,
 		timeSource,
 		newTestShardDistributorConfig(config.LoadBalancingModeNAIVE),

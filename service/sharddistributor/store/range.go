@@ -23,6 +23,7 @@ type RangeStore interface {
 
 	// AssignRanges writes every range of the cover in one guarded transaction,
 	// failing on a stale guard or a cover larger than one transaction holds.
+	// It deletes nothing, so the cover must include every stored range ID.
 	AssignRanges(ctx context.Context, namespace string, request AssignRangesRequest, guard GuardFunc) error
 }
 

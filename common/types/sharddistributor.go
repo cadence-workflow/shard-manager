@@ -513,6 +513,8 @@ type ExecutorHeartbeatRequest struct {
 	RangeLoadReports map[string]*RangeLoadReport
 	Metadata         map[string]string
 	HostMetadata     *HostMetadata
+	// Tags are identifying attributes of the executor, such as its zone.
+	Tags map[string]string
 }
 
 // HostMetadata carries host-level attributes reported on each heartbeat
@@ -565,6 +567,13 @@ func (v *ExecutorHeartbeatRequest) GetMetadata() (o map[string]string) {
 func (v *ExecutorHeartbeatRequest) GetHostMetadata() (o *HostMetadata) {
 	if v != nil {
 		return v.HostMetadata
+	}
+	return
+}
+
+func (v *ExecutorHeartbeatRequest) GetTags() (o map[string]string) {
+	if v != nil {
+		return v.Tags
 	}
 	return
 }

@@ -117,6 +117,7 @@ func FromShardDistributorExecutorHeartbeatRequest(t *types.ExecutorHeartbeatRequ
 		RangeLoadReports:   rangeLoadReports,
 		Metadata:           t.GetMetadata(),
 		HostMetadata:       fromShardDistributorHostMetadata(t.GetHostMetadata()),
+		Tags:               t.GetTags(),
 	}
 }
 
@@ -137,6 +138,7 @@ func ToShardDistributorExecutorHeartbeatRequest(t *sharddistributorv1.HeartbeatR
 		RangeLoadReports:   rangeLoadReports,
 		Metadata:           t.GetMetadata(),
 		HostMetadata:       toShardDistributorHostMetadata(t.GetHostMetadata()),
+		Tags:               t.GetTags(),
 	}
 }
 

@@ -24,10 +24,9 @@ func TestNewRetrierPanicsOnNilInputs(t *testing.T) {
 
 func TestExponentialRetryPolicySchedules(t *testing.T) {
 	tests := []struct {
-		name               string
-		buildPolicy        func() *ExponentialRetryPolicy
-		advanceClockByStep bool
-		expected           []time.Duration
+		name        string
+		buildPolicy func() *ExponentialRetryPolicy
+		expected    []time.Duration
 	}{
 		{
 			name: "exponential growth capped by maximum interval",
@@ -81,32 +80,6 @@ func TestExponentialRetryPolicySchedules(t *testing.T) {
 			},
 		},
 		{
-			name: "default publish retry policy with expiration",
-			buildPolicy: func() *ExponentialRetryPolicy {
-				p := NewExponentialRetryPolicy(50 * time.Millisecond)
-				p.SetExpirationInterval(time.Minute)
-				p.SetMaximumInterval(10 * time.Second)
-				return p
-			},
-			advanceClockByStep: true,
-			expected: []time.Duration{
-				50 * time.Millisecond,
-				100 * time.Millisecond,
-				200 * time.Millisecond,
-				400 * time.Millisecond,
-				800 * time.Millisecond,
-				1600 * time.Millisecond,
-				3200 * time.Millisecond,
-				6400 * time.Millisecond,
-				10000 * time.Millisecond,
-				10000 * time.Millisecond,
-				10000 * time.Millisecond,
-				10000 * time.Millisecond,
-				7250 * time.Millisecond,
-				done,
-			},
-		},
-		{
 			name: "negative initial interval disallows retries",
 			buildPolicy: func() *ExponentialRetryPolicy {
 				return createPolicy(-time.Second)
@@ -117,7 +90,7 @@ func TestExponentialRetryPolicySchedules(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, timeSource := createRetrier(tt.buildPolicy())
+			r, _ := createRetrier(tt.buildPolicy())
 			for i, expected := range tt.expected {
 				next := r.NextBackOff()
 				if expected == done {
@@ -128,11 +101,45 @@ func TestExponentialRetryPolicySchedules(t *testing.T) {
 				minDelay, maxDelay := getNextBackoffRange(expected)
 				require.GreaterOrEqual(t, next, minDelay, "step %d: NextBackOff too low", i)
 				require.Less(t, next, maxDelay, "step %d: NextBackOff too high", i)
-				if tt.advanceClockByStep {
-					timeSource.Advance(expected)
-				}
 			}
 		})
+	}
+}
+
+func TestDefaultPublishRetryPolicy(t *testing.T) {
+	policy := NewExponentialRetryPolicy(50 * time.Millisecond)
+	policy.SetExpirationInterval(time.Minute)
+	policy.SetMaximumInterval(10 * time.Second)
+
+	r, timeSource := createRetrier(policy)
+	expectedResult := []time.Duration{
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1600 * time.Millisecond,
+		3200 * time.Millisecond,
+		6400 * time.Millisecond,
+		10000 * time.Millisecond,
+		10000 * time.Millisecond,
+		10000 * time.Millisecond,
+		10000 * time.Millisecond,
+		7250 * time.Millisecond,
+		done,
+	}
+
+	for i, expected := range expectedResult {
+		next := r.NextBackOff()
+		if expected == done {
+			require.Equal(t, done, next, "step %d: expected backoff to be done", i)
+			continue
+		}
+
+		minDelay, maxDelay := getNextBackoffRange(expected)
+		require.GreaterOrEqual(t, next, minDelay, "step %d: NextBackOff too low", i)
+		require.Less(t, next, maxDelay, "step %d: NextBackOff too high", i)
+		timeSource.Advance(expected)
 	}
 }
 

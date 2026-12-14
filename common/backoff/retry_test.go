@@ -36,7 +36,6 @@ func TestThrottleRetryDo(t *testing.T) {
 		isRetryable   IsRetryable
 		op            func(attempt int) error
 		wantErr       error
-		wantAnyErr    bool
 		wantCallCount int
 	}{
 		{
@@ -61,7 +60,7 @@ func TestThrottleRetryDo(t *testing.T) {
 				}
 				return &someError{}
 			},
-			wantAnyErr:    true,
+			wantErr:       &someError{},
 			wantCallCount: 6,
 		},
 		{
@@ -149,15 +148,7 @@ func TestThrottleRetryDo(t *testing.T) {
 			})
 
 			assert.Equal(t, tt.wantCallCount, calls)
-			switch {
-			case tt.wantErr != nil:
-				require.Error(t, err)
-				assert.Equal(t, tt.wantErr, err)
-			case tt.wantAnyErr:
-				require.Error(t, err)
-			default:
-				require.NoError(t, err)
-			}
+			assert.Equal(t, tt.wantErr, err)
 		})
 	}
 }

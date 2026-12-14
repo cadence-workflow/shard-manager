@@ -176,16 +176,18 @@ func TestManager_SendsHostMetadataAndTags(t *testing.T) {
 	mockState.EXPECT().GetShardStatusReports().Return(nil)
 	mockState.EXPECT().GetMetadata().Return(nil)
 
+	tags := map[string]string{"zone": "zone-1"}
 	m := NewManager(
 		mockClient,
 		"test-namespace",
 		"test-executor",
 		"host-name",
-		map[string]string{"zone": "zone-1"},
+		tags,
 		mockState,
 		tally.NoopScope,
 		time.Second,
 	)
+	tags["zone"] = "zone-2"
 
 	_, err := m.Heartbeat(context.Background(), "")
 	require.NoError(t, err)

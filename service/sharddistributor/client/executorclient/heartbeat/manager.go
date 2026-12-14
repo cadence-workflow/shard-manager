@@ -5,6 +5,7 @@ package heartbeat
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/uber-go/tally"
@@ -62,7 +63,7 @@ func NewManager(
 		namespace:              namespace,
 		executorID:             executorID,
 		hostName:               hostName,
-		tags:                   tags,
+		tags:                   maps.Clone(tags),
 		state:                  state,
 		hostMetrics:            hostMetrics,
 		activeHeartbeatTimeout: max(heartbeatInterval, minActiveHeartbeatTimeout),

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const jitterSamples = 10000
+
 func TestJitInt64(t *testing.T) {
 	t.Run("within jitter bounds", func(t *testing.T) {
 		const (
@@ -18,7 +20,7 @@ func TestJitInt64(t *testing.T) {
 			upperBound  = int64(float64(input) * (1 + coefficient))
 		)
 
-		for i := 0; i < 10000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			result := JitInt64(input, coefficient)
 			require.GreaterOrEqual(t, result, lowerBound)
 			require.Less(t, result, upperBound)
@@ -26,7 +28,7 @@ func TestJitInt64(t *testing.T) {
 	})
 
 	t.Run("zero coefficient returns input unchanged", func(t *testing.T) {
-		for i := 0; i < 1000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			input := rand.Int63()
 			require.Equal(t, input, JitInt64(input, 0))
 		}
@@ -54,7 +56,7 @@ func TestJitFloat64(t *testing.T) {
 			upperBound  = input * (1 + coefficient)
 		)
 
-		for i := 0; i < 10000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			result := JitFloat64(input, coefficient)
 			require.GreaterOrEqual(t, result, lowerBound)
 			require.Less(t, result, upperBound)
@@ -62,7 +64,7 @@ func TestJitFloat64(t *testing.T) {
 	})
 
 	t.Run("zero coefficient returns input unchanged", func(t *testing.T) {
-		for i := 0; i < 1000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			input := rand.Float64()
 			require.Equal(t, input, JitFloat64(input, 0))
 		}
@@ -90,7 +92,7 @@ func TestJitDuration(t *testing.T) {
 		lowerBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 - coefficient)))
 		upperBound := time.Duration(int64(float64(input.Nanoseconds()) * (1 + coefficient)))
 
-		for i := 0; i < 10000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			result := JitDuration(input, coefficient)
 			require.GreaterOrEqual(t, result, lowerBound)
 			require.Less(t, result, upperBound)
@@ -98,7 +100,7 @@ func TestJitDuration(t *testing.T) {
 	})
 
 	t.Run("zero coefficient returns duration unchanged", func(t *testing.T) {
-		for i := 0; i < 1000; i++ {
+		for i := 0; i < jitterSamples; i++ {
 			input := time.Duration(rand.Int63())
 			require.Equal(t, input, JitDuration(input, 0))
 		}

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
+	"strings"
 	"time"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -25,9 +25,6 @@ const (
 	_maxMetadataKeyLength = 128
 	_maxMetadataValueSize = 512 * 1024 // 512KB
 )
-
-// Tag keys and values are limited to characters that are safe in an etcd path segment.
-var _tagCharacters = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 type executor struct {
 	logger        log.Logger
@@ -228,8 +225,14 @@ func validateMetadata(metadata map[string]string) error {
 
 func validateTags(tags map[string]string) error {
 	for key, value := range tags {
-		if !_tagCharacters.MatchString(key) || !_tagCharacters.MatchString(value) {
-			return fmt.Errorf("tag %q=%q: keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'", key, value)
+		if key == "" || value == "" {
+			return fmt.Errorf("tag %q=%q: keys and values must not be empty", key, value)
+		}
+		if strings.Contains(key, "/") || strings.Contains(value, "/") {
+			return fmt.Errorf("tag %q=%q: keys and values must not contain '/'", key, value)
+		}
+		if strings.Contains(key, "=") {
+			return fmt.Errorf("tag %q=%q: keys must not contain '='", key, value)
 		}
 	}
 

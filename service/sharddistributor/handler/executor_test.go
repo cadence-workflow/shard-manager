@@ -372,13 +372,11 @@ func TestHeartbeat(t *testing.T) {
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{}, store.ErrExecutorNotFound)
 
 		_, err := handler.Heartbeat(ctx, req)
-		require.Equal(t, types.BadRequestError{Message: `invalid tags: tag "zone"="zone/1": keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'`}, err)
+		require.Equal(t, types.BadRequestError{Message: `invalid tags: tag "zone"="zone/1": keys and values must not contain '/'`}, err)
 	})
 }
 
 func TestValidateTags(t *testing.T) {
-	rule := "keys and values must be non-empty and contain only letters, digits, '.', '_' or '-'"
-
 	tests := []struct {
 		name    string
 		tags    map[string]string
@@ -389,23 +387,33 @@ func TestValidateTags(t *testing.T) {
 			tags: nil,
 		},
 		{
-			name: "when a key and value use every allowed kind of character, it accepts them",
-			tags: map[string]string{"Zone_1.a-b": "Zone_1.a-b"},
+			name: "when tags are valid, it accepts them",
+			tags: map[string]string{"zone": "ny51"},
 		},
 		{
 			name:    "when a key is empty, it rejects them",
 			tags:    map[string]string{"": "zone-1"},
-			wantErr: `tag ""="zone-1": ` + rule,
-		},
-		{
-			name:    "when a key contains a path separator, it rejects them",
-			tags:    map[string]string{"zone/name": "zone-1"},
-			wantErr: `tag "zone/name"="zone-1": ` + rule,
+			wantErr: `tag ""="zone-1": keys and values must not be empty`,
 		},
 		{
 			name:    "when a value is empty, it rejects them",
 			tags:    map[string]string{"zone": ""},
-			wantErr: `tag "zone"="": ` + rule,
+			wantErr: `tag "zone"="": keys and values must not be empty`,
+		},
+		{
+			name:    "when a key contains a path separator, it rejects them",
+			tags:    map[string]string{"zone/name": "zone-1"},
+			wantErr: `tag "zone/name"="zone-1": keys and values must not contain '/'`,
+		},
+		{
+			name:    "when a value contains a path separator, it rejects them",
+			tags:    map[string]string{"zone": "zone/1"},
+			wantErr: `tag "zone"="zone/1": keys and values must not contain '/'`,
+		},
+		{
+			name:    "when a key contains '=', it rejects them",
+			tags:    map[string]string{"zone=a": "zone-1"},
+			wantErr: `tag "zone=a"="zone-1": keys must not contain '='`,
 		},
 	}
 

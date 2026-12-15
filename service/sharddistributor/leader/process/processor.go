@@ -353,7 +353,7 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 	plannedDistribution := plan.Distribution
 
 	maxChangedExecutors := p.shardStore.MaxAssignShardsExecutors()
-	steps := splitIntoSteps(storedDistribution, plannedDistribution, executors.stale, maxChangedExecutors)
+	steps := assignment.Steps(storedDistribution, plannedDistribution, executors.stale, maxChangedExecutors)
 	if len(steps) == 0 {
 		p.logger.Info("No changes to distribution detected. Skipping rebalance.")
 		return nil
@@ -444,7 +444,7 @@ func (p *namespaceProcessor) writeAssignmentSteps(
 	ctx context.Context,
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
-	steps []assignmentStep,
+	steps []assignment.Step,
 	assignmentTime time.Time,
 ) (*assignment.Distribution, error) {
 	writtenDistribution := storedDistribution
@@ -454,7 +454,7 @@ func (p *namespaceProcessor) writeAssignmentSteps(
 		if err != nil {
 			return nil, fmt.Errorf("assign shards: %w", err)
 		}
-		writtenDistribution = step.distribution
+		writtenDistribution = step.Distribution
 	}
 	return writtenDistribution, nil
 }
@@ -462,15 +462,15 @@ func (p *namespaceProcessor) writeAssignmentSteps(
 func (p *namespaceProcessor) buildAssignShardsRequest(
 	namespaceState *store.NamespaceState,
 	storedDistribution *assignment.Distribution,
-	step assignmentStep,
+	step assignment.Step,
 	assignmentTime time.Time,
 ) store.AssignShardsRequest {
-	assignedStates := make(map[string]store.AssignedState, len(step.executorsToWrite))
-	for _, executorID := range step.executorsToWrite {
-		shardsToWrite := step.distribution.ShardsOf(executorID)
+	assignedStates := make(map[string]store.AssignedState, len(step.ExecutorsToWrite))
+	for _, executorID := range step.ExecutorsToWrite {
+		shardsToWrite := step.Distribution.ShardsOf(executorID)
 		handoverStats := p.buildHandoverStats(namespaceState, storedDistribution, executorID, shardsToWrite)
 		assignedStates[executorID] = store.AssignedState{
-			AssignedShards:     assignedShardsOf(step.distribution, executorID),
+			AssignedShards:     assignedShardsOf(step.Distribution, executorID),
 			LastUpdated:        assignmentTime,
 			ShardHandoverStats: handoverStats,
 		}
@@ -478,7 +478,7 @@ func (p *namespaceProcessor) buildAssignShardsRequest(
 
 	assignShardsRequest := store.AssignShardsRequest{
 		ShardAssignments:  assignedStates,
-		ExecutorsToDelete: step.executorsToDelete,
+		ExecutorsToDelete: step.ExecutorsToDelete,
 	}
 	return assignShardsRequest
 }

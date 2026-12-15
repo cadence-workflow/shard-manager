@@ -1,4 +1,4 @@
-package process
+package assignment
 
 import (
 	"slices"
@@ -6,11 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 )
 
-func TestNextAssignmentStep(t *testing.T) {
+func TestNextStep(t *testing.T) {
 	tests := []struct {
 		name                string
 		storedShards        map[string][]string
@@ -103,10 +101,10 @@ func TestNextAssignmentStep(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			storedDistribution := assignment.DistributionFromShardsByExecutor(tc.storedShards)
-			plannedDistribution := assignment.DistributionFromShardsByExecutor(tc.plannedShards)
+			storedDistribution := DistributionFromShardsByExecutor(tc.storedShards)
+			plannedDistribution := DistributionFromShardsByExecutor(tc.plannedShards)
 
-			step := nextAssignmentStep(
+			step := nextStep(
 				storedDistribution,
 				plannedDistribution,
 				tc.staleExecutors,
@@ -114,36 +112,36 @@ func TestNextAssignmentStep(t *testing.T) {
 			)
 
 			assert.Equal(t, tc.expectedWrittenShards, writtenShards(step))
-			assert.ElementsMatch(t, tc.expectedExecutorsToDelete, step.executorsToDelete)
+			assert.ElementsMatch(t, tc.expectedExecutorsToDelete, step.ExecutorsToDelete)
 		})
 	}
 }
 
-func TestNextAssignmentStep_StaleExecutorKeepsTheShardsThatDoNotFit(t *testing.T) {
-	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+func TestNextStep_StaleExecutorKeepsTheShardsThatDoNotFit(t *testing.T) {
+	storedDistribution := DistributionFromShardsByExecutor(map[string][]string{
 		"exec-a":     nil,
 		"exec-b":     nil,
 		"exec-stale": {"shard-1", "shard-2"},
 	})
-	plannedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+	plannedDistribution := DistributionFromShardsByExecutor(map[string][]string{
 		"exec-a": {"shard-1"},
 		"exec-b": {"shard-2"},
 	})
 	staleExecutors := map[string]struct{}{"exec-stale": {}}
 	maxChangedExecutors := 2
 
-	step := nextAssignmentStep(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
+	step := nextStep(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
 
 	// Either move fits on its own, and the one that does not stays on the stale executor.
-	assert.Empty(t, step.executorsToDelete, "the stale executor still holds a shard")
-	assert.Equal(t, 1, step.distribution.ShardCountOf("exec-stale"))
-	movedShards := step.distribution.ShardCountOf("exec-a") + step.distribution.ShardCountOf("exec-b")
+	assert.Empty(t, step.ExecutorsToDelete, "the stale executor still holds a shard")
+	assert.Equal(t, 1, step.Distribution.ShardCountOf("exec-stale"))
+	movedShards := step.Distribution.ShardCountOf("exec-a") + step.Distribution.ShardCountOf("exec-b")
 	assert.Equal(t, 1, movedShards)
 }
 
-func TestSplitIntoSteps(t *testing.T) {
+func TestSteps(t *testing.T) {
 	// The stale executor holds four shards, and each move to an active executor changes two executors.
-	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+	storedDistribution := DistributionFromShardsByExecutor(map[string][]string{
 		"exec-a":     nil,
 		"exec-b":     nil,
 		"exec-c":     nil,
@@ -156,47 +154,47 @@ func TestSplitIntoSteps(t *testing.T) {
 		"exec-c": {"shard-3"},
 		"exec-d": {"shard-4"},
 	}
-	plannedDistribution := assignment.DistributionFromShardsByExecutor(plannedShards)
+	plannedDistribution := DistributionFromShardsByExecutor(plannedShards)
 	staleExecutors := map[string]struct{}{"exec-stale": {}}
 	maxChangedExecutors := 2
 
-	steps := splitIntoSteps(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
+	steps := Steps(storedDistribution, plannedDistribution, staleExecutors, maxChangedExecutors)
 
 	require.Len(t, steps, 4)
 	var deletedExecutors []string
 	for _, step := range steps {
-		changedExecutors := len(step.executorsToWrite) + len(step.executorsToDelete)
+		changedExecutors := len(step.ExecutorsToWrite) + len(step.ExecutorsToDelete)
 		assert.LessOrEqual(t, changedExecutors, maxChangedExecutors, "every step should fit in one write")
-		deletedExecutors = append(deletedExecutors, step.executorsToDelete...)
+		deletedExecutors = append(deletedExecutors, step.ExecutorsToDelete...)
 	}
 	// The last move empties the stale executor, which is already counted, so it is deleted in that step.
 	assert.Equal(t, []string{"exec-stale"}, deletedExecutors)
 
-	writtenDistribution := steps[len(steps)-1].distribution
+	writtenDistribution := steps[len(steps)-1].Distribution
 	for executorID, expectedShards := range plannedShards {
 		assert.ElementsMatch(t, expectedShards, writtenDistribution.ShardsOf(executorID), "executor %s", executorID)
 	}
 }
 
-func TestSplitIntoSteps_WritesExecutorsThePlanAdds(t *testing.T) {
-	storedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{"exec-a": {"shard-1"}})
-	plannedDistribution := assignment.DistributionFromShardsByExecutor(map[string][]string{
+func TestSteps_WritesExecutorsThePlanAdds(t *testing.T) {
+	storedDistribution := DistributionFromShardsByExecutor(map[string][]string{"exec-a": {"shard-1"}})
+	plannedDistribution := DistributionFromShardsByExecutor(map[string][]string{
 		"exec-a":   {"shard-1"},
 		"exec-new": nil,
 	})
 
-	steps := splitIntoSteps(storedDistribution, plannedDistribution, nil, 10)
+	steps := Steps(storedDistribution, plannedDistribution, nil, 10)
 
 	require.Len(t, steps, 1)
-	assert.Equal(t, []string{"exec-new"}, steps[0].executorsToWrite, "the new executor should get an assigned state without shards")
-	assert.Empty(t, steps[0].executorsToDelete)
+	assert.Equal(t, []string{"exec-new"}, steps[0].ExecutorsToWrite, "the new executor should get an assigned state without shards")
+	assert.Empty(t, steps[0].ExecutorsToDelete)
 }
 
 // writtenShards returns the sorted shards that the step writes for each executor it writes.
-func writtenShards(step assignmentStep) map[string][]string {
-	shardsByExecutor := make(map[string][]string, len(step.executorsToWrite))
-	for _, executorID := range step.executorsToWrite {
-		shardsByExecutor[executorID] = slices.Sorted(slices.Values(step.distribution.ShardsOf(executorID)))
+func writtenShards(step Step) map[string][]string {
+	shardsByExecutor := make(map[string][]string, len(step.ExecutorsToWrite))
+	for _, executorID := range step.ExecutorsToWrite {
+		shardsByExecutor[executorID] = slices.Sorted(slices.Values(step.Distribution.ShardsOf(executorID)))
 	}
 	return shardsByExecutor
 }

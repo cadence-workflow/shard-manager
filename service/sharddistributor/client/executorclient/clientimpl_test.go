@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -520,6 +521,58 @@ func TestStopManagerProcessor_StopTimeout(t *testing.T) {
 	// Unblock Stop and wait for the goroutine to exit cleanly (no goroutine leak).
 	close(blockCh)
 	<-doneCh
+}
+
+func TestStopManagerProcessor_WaitsForStart(t *testing.T) {
+	tests := []struct {
+		name     string
+		startErr error
+	}{
+		{name: "start succeeds"},
+		{name: "start fails", startErr: fmt.Errorf("start failed")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			startEntered := make(chan struct{})
+			unblockStart := make(chan struct{})
+			var startReturned atomic.Bool
+
+			processor := NewMockShardProcessor(ctrl)
+			processor.EXPECT().Start(gomock.Any()).DoAndReturn(func(context.Context) error {
+				close(startEntered)
+				<-unblockStart
+				startReturned.Store(true)
+				return tt.startErr
+			})
+			processor.EXPECT().Stop().Do(func() {
+				assert.True(t, startReturned.Load(), "Stop called before Start returned")
+			})
+
+			factory := NewMockShardProcessorFactory[*MockShardProcessor](ctrl)
+			factory.EXPECT().NewShardProcessor("test-shard-id1").Return(processor, nil)
+
+			executor := newTestExecutor(nil, factory, nil)
+			executor.addManagerProcessor(context.Background(), "test-shard-id1")
+			<-startEntered
+
+			// Unassign the shard while Start is still running.
+			doneCh := executor.stopManagerProcessor("test-shard-id1")
+			_, ok := executor.managedProcessors.Load("test-shard-id1")
+			assert.False(t, ok)
+
+			select {
+			case <-doneCh:
+				t.Fatal("Stop returned while Start was still running")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(unblockStart)
+			<-doneCh
+		})
+	}
 }
 
 func TestUpdateShardAssignment_ReAddAfterDeadlockedStop(t *testing.T) {

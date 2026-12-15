@@ -44,6 +44,9 @@ const (
 type managedProcessor[SP ShardProcessor] struct {
 	processor SP
 	state     atomic.Int32
+	// startDone is closed once Start has returned. Stop waits on it so it is
+	// never called before or concurrently with Start.
+	startDone chan struct{}
 }
 
 type syncExecutorMetadata struct {
@@ -84,9 +87,14 @@ func newManagedProcessor[SP ShardProcessor](processor SP, state processorState) 
 	managed := &managedProcessor[SP]{
 		processor: processor,
 		state:     atomic.Int32{},
+		startDone: make(chan struct{}),
 	}
 
 	managed.setState(state)
+	// Only a processor in state starting has a Start call in flight.
+	if state != processorStateStarting {
+		close(managed.startDone)
+	}
 	return managed
 }
 
@@ -321,6 +329,7 @@ func (e *executorImpl[SP]) addManagerProcessor(ctx context.Context, shardID stri
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer close(managedProcessor.startDone)
 		if err := processor.Start(context.WithoutCancel(ctx)); err != nil {
 			e.logger.Error("shard processor start failed", zap.String(tag.ShardKey, shardID), zap.Error(err))
 			// Remove the failed processor so the next heartbeat can retry.
@@ -343,7 +352,8 @@ func (e *executorImpl[SP]) addManagerProcessor(ctx context.Context, shardID stri
 
 // stopManagerProcessor transitions the processor to stopping, removes it from the
 // map synchronously, then fires 2 goroutines: one to call Stop() and one per-shard
-// timeout watcher. Returns a done channel that closes when Stop() returns so callers
+// timeout watcher. If Start() is still running, both wait for it to return first.
+// Returns a done channel that closes when Stop() returns so callers
 // that need to block (e.g. stopShardProcessors) can wait on it.
 // No-ops if the processor is not found or already stopping; returns nil in that case.
 func (e *executorImpl[SP]) stopManagerProcessor(shardID string) <-chan struct{} {
@@ -360,9 +370,12 @@ func (e *executorImpl[SP]) stopManagerProcessor(shardID string) <-chan struct{} 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		<-managedProcessor.startDone
 		managedProcessor.processor.Stop()
 	}()
 	go func() {
+		// A slow Start is reported by the start timeout, so only time Stop itself.
+		<-managedProcessor.startDone
 		timer := e.timeSource.NewTimer(processorAsyncOperationTimeout)
 		defer timer.Stop()
 		select {

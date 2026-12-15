@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// Step is a set of executor changes that fit within maxChangedExecutors, and the distribution they leave.
+// Step is a set of executor changes that fit in one write, and the distribution they leave.
 type Step struct {
 	// Distribution is the distribution once this step and the steps before it are written.
 	Distribution      *Distribution
@@ -75,20 +75,20 @@ func (s *changedExecutorSet) without(excludedExecutorIDs []string) []string {
 }
 
 // Steps returns the steps that move storedDistribution to plannedDistribution, each changing at
-// most maxChangedExecutors executors. An executor is written when its shards change or when it is new. A
-// stale executor is deleted once it holds no shards.
+// most maxChangedExecutors executors. An executor is written when its shards change or when it is new. An
+// executor in executorsToDeleteWhenEmpty is deleted once it holds no shards.
 func Steps(
 	storedDistribution *Distribution,
 	plannedDistribution *Distribution,
-	staleExecutors map[string]struct{},
+	executorsToDeleteWhenEmpty map[string]struct{},
 	maxChangedExecutors int,
 ) []Step {
 	currentDistribution := storedDistribution
-	remainingStaleExecutors := maps.Clone(staleExecutors)
+	remainingExecutorsToDelete := maps.Clone(executorsToDeleteWhenEmpty)
 
 	var steps []Step
 	for {
-		step := nextStep(currentDistribution, plannedDistribution, remainingStaleExecutors, maxChangedExecutors)
+		step := nextStep(currentDistribution, plannedDistribution, remainingExecutorsToDelete, maxChangedExecutors)
 		stepChangesNothing := len(step.ExecutorsToWrite) == 0 && len(step.ExecutorsToDelete) == 0
 		if stepChangesNothing {
 			return steps
@@ -97,18 +97,18 @@ func Steps(
 
 		currentDistribution = step.Distribution
 		for _, executorID := range step.ExecutorsToDelete {
-			delete(remainingStaleExecutors, executorID)
+			delete(remainingExecutorsToDelete, executorID)
 		}
 	}
 }
 
 // nextStep returns the changes from currentDistribution toward plannedDistribution that fit in
-// maxChangedExecutors. Shard changes are fitted first, then executors the plan adds, then stale executors
-// that hold no shards.
+// maxChangedExecutors. Shard changes are fitted first, then executors the plan adds, then executors to
+// delete that hold no shards.
 func nextStep(
 	currentDistribution *Distribution,
 	plannedDistribution *Distribution,
-	staleExecutors map[string]struct{},
+	executorsToDeleteWhenEmpty map[string]struct{},
 	maxChangedExecutors int,
 ) Step {
 	shardChanges := findShardChanges(currentDistribution, plannedDistribution)
@@ -136,7 +136,7 @@ func nextStep(
 	}
 
 	var executorsToDelete []string
-	for executorID := range staleExecutors {
+	for executorID := range executorsToDeleteWhenEmpty {
 		if nextDistribution.ShardCountOf(executorID) > 0 {
 			continue
 		}

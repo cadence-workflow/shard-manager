@@ -28,6 +28,9 @@ type ShardCache interface {
 	// GetShardAssignments returns a snapshot of assignments, drained shards and the range cover.
 	GetShardAssignments() store.AssignmentSnapshot
 
+	// RangeCover returns the cached range cover, or nil if there is none.
+	RangeCover() *store.RangeCover
+
 	// GetShardAssignmentsIfNewer returns the snapshot only when its assignment revision is newer than knownRevision.
 	// Otherwise the snapshot carries just the assignment revision.
 	GetShardAssignmentsIfNewer(knownRevision int64) (store.AssignmentSnapshot, bool)

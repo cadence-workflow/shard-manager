@@ -89,7 +89,7 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 
 	// A range namespace's stored shard assignments can only be left over from a fixed one.
 	if ns.Config().Type == config.NamespaceTypeRange {
-		return rangeHeartbeatResponse(ns.Cache().GetShardAssignments().RangeCover, request.ExecutorID)
+		return rangeHeartbeatResponse(ns.Cache().RangeCover(), request.ExecutorID)
 	}
 
 	h.recordShardStatistics(ctx, request, executorState.Assignment, executorState.Statistics, heartbeatTime)
@@ -201,7 +201,7 @@ func _convertResponse(shards *store.AssignedState, mode types.MigrationMode) *ty
 
 func rangeHeartbeatResponse(cover *store.RangeCover, executorID string) (*types.ExecutorHeartbeatResponse, error) {
 	if cover == nil {
-		// A successful response lists everything the executor owns, so an empty one would drop its ranges.
+		// An empty response makes the executor drop all its ranges, so a missing cover is an error.
 		return nil, &types.InternalServiceError{Message: "no range cover: none is stored yet, or this host has not loaded it"}
 	}
 	return &types.ExecutorHeartbeatResponse{

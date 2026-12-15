@@ -261,6 +261,12 @@ func (c *shardCache) GetShardAssignments() store.AssignmentSnapshot {
 	return c.snapshotLocked()
 }
 
+func (c *shardCache) RangeCover() *store.RangeCover {
+	c.RLock()
+	defer c.RUnlock()
+	return c.rangeCover
+}
+
 func (c *shardCache) GetShardAssignmentsIfNewer(knownRevision int64) (store.AssignmentSnapshot, bool) {
 	c.RLock()
 	defer c.RUnlock()

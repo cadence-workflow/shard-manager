@@ -85,6 +85,7 @@ func TestShardCache_RangeCoverFollowsNamespaceState(t *testing.T) {
 			}
 			assert.Equal(t, tt.wantExecutors, executors)
 
+			assert.Same(t, snapshot.RangeCover, c.RangeCover())
 			if tt.wantOwner == "" {
 				assert.Nil(t, snapshot.RangeCover)
 				return

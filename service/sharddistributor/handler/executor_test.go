@@ -210,7 +210,7 @@ func TestHeartbeat(t *testing.T) {
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{}, nil)
 		// The heartbeat is recorded even without a cover, since the leader needs it to create one.
 		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
-		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{})
+		mockCache.EXPECT().RangeCover().Return(nil)
 
 		_, err := handler.Heartbeat(ctx, req)
 		require.ErrorAs(t, err, new(*types.InternalServiceError))
@@ -221,8 +221,6 @@ func TestHeartbeat(t *testing.T) {
 		mockStore := store.NewMockStore(ctrl)
 		mockCache := cache.NewMockShardCache(ctrl)
 		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		// A namespace switched from fixed can still have a stored assignment for the executor.
-		// The strict mocks fail if that leftover assignment is used for statistics or metrics.
 		handler := NewExecutorHandler(testlogger.New(t), newTestExecutorNamespaces(t, mockCache), mockStore, mockTimeSource, newTestShardDistributorConfig(config.LoadBalancingModeGREEDY), metrics.NewMockClient(ctrl))
 
 		split, top := []byte{0x80, 0, 0, 0, 0, 0, 0, 0}, []byte{0xc0, 0, 0, 0, 0, 0, 0, 0}
@@ -245,11 +243,13 @@ func TestHeartbeat(t *testing.T) {
 			Status:             types.ExecutorStatusACTIVE,
 			ShardStatusReports: map[string]*types.ShardStatusReport{"shard-1": {ShardLoad: 1}},
 		}
+		// A namespace switched from fixed can still have a stored assignment for the executor.
+		// The strict mocks fail if that leftover assignment is used for statistics or metrics.
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{
 			Assignment: &store.AssignedState{AssignedShards: makeReadyAssignedShards("shard-1"), LastUpdated: now},
 		}, nil)
 		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
-		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{RangeCover: cover})
+		mockCache.EXPECT().RangeCover().Return(cover)
 
 		response, err := handler.Heartbeat(ctx, req)
 		require.NoError(t, err)
@@ -281,7 +281,7 @@ func TestHeartbeat(t *testing.T) {
 		}
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), rangeNamespace, executorID).Return(store.ExecutorState{}, nil)
 		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), rangeNamespace, executorID, gomock.Any()).Return(nil)
-		mockCache.EXPECT().GetShardAssignments().Return(store.AssignmentSnapshot{RangeCover: cover})
+		mockCache.EXPECT().RangeCover().Return(cover)
 
 		// An executor that lost its last range must get an empty answer, since an error makes it keep the range.
 		response, err := handler.Heartbeat(ctx, req)

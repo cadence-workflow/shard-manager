@@ -89,15 +89,7 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 
 	// A range namespace's stored shard assignments can only be left over from a fixed one.
 	if ns.Config().Type == config.NamespaceTypeRange {
-		cover := ns.Cache().GetShardAssignments().RangeCover
-		if cover == nil {
-			// A successful response lists everything the executor owns, so an empty one would drop its ranges.
-			return nil, &types.InternalServiceError{Message: "no range cover: none is stored yet, or this host has not loaded it"}
-		}
-		return &types.ExecutorHeartbeatResponse{
-			RangeAssignments: toTypesRangeAssignmentsFromSlice(ownedRanges(cover, request.ExecutorID)),
-			MigrationMode:    types.MigrationModeONBOARDED,
-		}, nil
+		return rangeHeartbeatResponse(ns.Cache().GetShardAssignments().RangeCover, request.ExecutorID)
 	}
 
 	h.recordShardStatistics(ctx, request, executorState.Assignment, executorState.Statistics, heartbeatTime)
@@ -205,6 +197,17 @@ func _convertResponse(shards *store.AssignedState, mode types.MigrationMode) *ty
 	}
 	res.ShardAssignments = shards.AssignedShards
 	return res
+}
+
+func rangeHeartbeatResponse(cover *store.RangeCover, executorID string) (*types.ExecutorHeartbeatResponse, error) {
+	if cover == nil {
+		// A successful response lists everything the executor owns, so an empty one would drop its ranges.
+		return nil, &types.InternalServiceError{Message: "no range cover: none is stored yet, or this host has not loaded it"}
+	}
+	return &types.ExecutorHeartbeatResponse{
+		RangeAssignments: toTypesRangeAssignmentsFromSlice(ownedRanges(cover, executorID)),
+		MigrationMode:    types.MigrationModeONBOARDED,
+	}, nil
 }
 
 func validateMetadata(metadata map[string]string) error {

@@ -66,7 +66,6 @@ func TestGetShardOwner(t *testing.T) {
 				Type:     config.NamespaceTypeFixed,
 				ShardNum: 32,
 			},
-			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},
 		},
 	}
 
@@ -138,15 +137,6 @@ func TestGetShardOwner(t *testing.T) {
 			expectedError:  true,
 			expectedErrMsg: "shard drained",
 		},
-		{
-			name: "ShardNotFound_Range",
-			request: &types.GetShardOwnerRequest{
-				Namespace: _testNamespaceRange,
-				ShardKey:  "1",
-			},
-			expectedError:  true,
-			expectedErrMsg: "shard not found",
-		},
 	}
 
 	for _, tt := range tests {
@@ -184,7 +174,6 @@ func TestInspectShard(t *testing.T) {
 				Type:     config.NamespaceTypeFixed,
 				ShardNum: 32,
 			},
-			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},
 		},
 	}
 
@@ -255,15 +244,6 @@ func TestInspectShard(t *testing.T) {
 			},
 			expectedError:  true,
 			expectedErrMsg: "shard drained",
-		},
-		{
-			name: "ShardNotFound_Range",
-			request: &types.GetShardOwnerRequest{
-				Namespace: _testNamespaceRange,
-				ShardKey:  "1",
-			},
-			expectedError:  true,
-			expectedErrMsg: "shard not found",
 		},
 	}
 
@@ -443,28 +423,21 @@ func TestToWatchNamespaceStateResponse(t *testing.T) {
 	cover, err := store.NewRangeCover([]*store.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "exec-1", Status: types.AssignmentStatusREADY}})
 	require.NoError(t, err)
 	owner := &store.ShardOwner{ExecutorID: "exec-1", Metadata: map[string]string{"grpc_address": "exec-1:1"}}
-	fixed := config.Namespace{Type: config.NamespaceTypeFixed, ShardNum: 2}
-	wantRanges := []*types.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "exec-1", Status: types.AssignmentStatusREADY}}
 
 	tests := []struct {
-		name       string
-		cfg        config.Namespace
-		cover      *store.RangeCover
-		wantRanges []*types.RangeAssignment
-		wantShards []*types.Shard
+		name  string
+		cover *store.RangeCover
+		want  []*types.RangeAssignment
 	}{
-		{name: "fixed without cover", cfg: fixed, wantShards: []*types.Shard{{ShardKey: "1"}}},
-		{name: "fixed with cover drops ranges", cfg: fixed, cover: cover, wantShards: []*types.Shard{{ShardKey: "1"}}},
-		{name: "range namespace without cover drops shards", cfg: config.Namespace{Type: config.NamespaceTypeRange}, wantShards: []*types.Shard{}},
-		{name: "range namespace with cover drops shards", cfg: config.Namespace{Type: config.NamespaceTypeRange}, cover: cover, wantRanges: wantRanges, wantShards: []*types.Shard{}},
+		{name: "no cover"},
+		{name: "cover", cover: cover, want: []*types.RangeAssignment{{ID: "range-1", Range: whole, ExecutorID: "exec-1", Status: types.AssignmentStatusREADY}}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := toWatchNamespaceStateResponse(store.AssignmentSnapshot{ExecutorToShards: map[*store.ShardOwner][]string{owner: {"1"}}, RangeCover: tt.cover}, tt.cfg)
-			assert.Equal(t, tt.wantRanges, got.RangeAssignments)
-			assert.Equal(t, []*types.ExecutorShardAssignment{{ExecutorID: "exec-1", AssignedShards: tt.wantShards, Metadata: owner.Metadata}}, got.Executors)
-			assert.Equal(t, tt.cfg.ShardNum, got.ShardNum)
+			got := toWatchNamespaceStateResponse(store.AssignmentSnapshot{ExecutorToShards: map[*store.ShardOwner][]string{owner: nil}, RangeCover: tt.cover}, 2)
+			assert.Equal(t, tt.want, got.RangeAssignments)
+			assert.Equal(t, []*types.ExecutorShardAssignment{{ExecutorID: "exec-1", AssignedShards: []*types.Shard{}, Metadata: owner.Metadata}}, got.Executors)
 		})
 	}
 }
@@ -897,7 +870,7 @@ func TestGetNamespaceState_heartbeatWithoutAssignments(t *testing.T) {
 	require.Empty(t, ex.AssignedShards)
 }
 
-func TestGetNamespaceState_RangeNamespaceShowsNoShards(t *testing.T) {
+func TestGetNamespaceState_rangeNamespaceShowsNoShards(t *testing.T) {
 	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{
 			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},
@@ -1064,7 +1037,7 @@ func TestGetExecutorState_noAssignedState(t *testing.T) {
 	require.Empty(t, resp.Executor.AssignedShards)
 }
 
-func TestGetExecutorState_RangeNamespaceShowsNoShards(t *testing.T) {
+func TestGetExecutorState_rangeNamespaceShowsNoShards(t *testing.T) {
 	cfg := config.ShardDistribution{
 		Namespaces: []config.Namespace{
 			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},

@@ -51,7 +51,7 @@ type Params struct {
 func New(p Params) *Manager {
 	var namespaces []Namespace
 	for _, nsCfg := range p.Registry.List() {
-		shardCache := cache.NewShardCache(nsCfg.Name, p.Store, p.Logger, p.TimeSource)
+		shardCache := cache.NewShardCache(nsCfg, p.Store, p.Logger, p.TimeSource)
 		electionHandler := election.NewHandler(nsCfg, p.Logger, p.MetricsClient, p.ElectionFactory, p.DrainObserver)
 		namespaces = append(namespaces, newNamespace(nsCfg, p.Logger, shardCache, electionHandler))
 	}

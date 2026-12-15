@@ -14,6 +14,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -57,6 +58,7 @@ type shardCache struct {
 	sync.RWMutex
 	state         cachedNamespaceState
 	namespace     string
+	namespaceType string
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
 	logger        log.Logger
@@ -79,15 +81,16 @@ type shardCache struct {
 var _ ShardCache = (*shardCache)(nil)
 
 // NewShardCache builds the cache of one namespace.
-func NewShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) ShardCache {
-	return newShardCache(namespace, executorStore, logger, timeSource)
+func NewShardCache(nsCfg config.Namespace, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) ShardCache {
+	return newShardCache(nsCfg, executorStore, logger, timeSource)
 }
 
-func newShardCache(namespace string, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) *shardCache {
+func newShardCache(nsCfg config.Namespace, executorStore store.Store, logger log.Logger, timeSource clock.TimeSource) *shardCache {
 	return &shardCache{
 		state:          newCachedNamespaceState(),
-		namespace:      namespace,
-		logger:         logger.WithTags(tag.ShardNamespace(namespace)),
+		namespace:      nsCfg.Name,
+		namespaceType:  nsCfg.Type,
+		logger:         logger.WithTags(tag.ShardNamespace(nsCfg.Name)),
 		executorStore:  executorStore,
 		pubSub:         newExecutorStatePubSub(),
 		timeSource:     timeSource,
@@ -118,6 +121,11 @@ func (c *shardCache) Stop() {
 // GetShardOwner returns the owner of the shard.
 // Drained shards return ErrShardDrained rather than the last assigned owner
 func (c *shardCache) GetShardOwner(ctx context.Context, shardID string) (*store.ShardOwner, error) {
+	// A range namespace has no shards, so skip the lookup and its etcd read.
+	if c.namespaceType == config.NamespaceTypeRange {
+		return nil, store.ErrShardNotFound
+	}
+
 	drained, err := c.IsShardDrained(ctx, shardID)
 	if err != nil {
 		return nil, fmt.Errorf("check shard drained: %w", err)
@@ -287,7 +295,9 @@ func (c *shardCache) refreshNamespaceState(ctx context.Context) (bool, error) {
 	return c.applyNamespaceState(state), nil
 }
 
+// applyNamespaceState drops the other type's assignments, which can only be leftovers from a type switch.
 func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
+	rangeNamespace := c.namespaceType == config.NamespaceTypeRange
 	shardOwners := make(map[string]*store.ShardOwner)
 	newState := cachedNamespaceState{
 		shardToExecutor:  make(map[string]*store.ShardOwner),
@@ -299,7 +309,7 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 	for executorID, executorMetadata := range state.ExecutorMetadata {
 		shardOwner := getOrCreateShardOwner(shardOwners, executorID)
 
-		if assigned, ok := state.ShardAssignments[executorID]; ok {
+		if assigned, ok := state.ShardAssignments[executorID]; ok && !rangeNamespace {
 			shardIDs := make([]string, 0, len(assigned.AssignedShards))
 			for shardID := range assigned.AssignedShards {
 				newState.shardToExecutor[shardID] = shardOwner
@@ -311,7 +321,11 @@ func (c *shardCache) applyNamespaceState(state *store.AssignmentState) bool {
 		maps.Copy(shardOwner.Metadata, executorMetadata)
 	}
 
-	return c.replaceNamespaceState(newState, shardOwners, state.Ranges)
+	var ranges []*store.RangeAssignment
+	if rangeNamespace {
+		ranges = state.Ranges
+	}
+	return c.replaceNamespaceState(newState, shardOwners, ranges)
 }
 
 func (c *shardCache) replaceNamespaceState(
@@ -354,18 +368,14 @@ func (c *shardCache) nextRangeCoverLocked(ranges []*store.RangeAssignment) *stor
 	return cover
 }
 
-// addRangeOwners adds each cover owner that has a metadata record, keeping the discrete shards it
-// already has. An owner with no record is skipped, since a client could not route to it.
+// addRangeOwners adds each cover owner with an empty shard list.
+// An owner with no metadata record is skipped, since a client could not route to it.
 func addRangeOwners(executorState map[*store.ShardOwner][]string, cover *store.RangeCover, owners map[string]*store.ShardOwner) {
 	if cover == nil {
 		return
 	}
 	for _, r := range cover.Ranges() {
-		owner, ok := owners[r.ExecutorID]
-		if !ok {
-			continue
-		}
-		if _, ok := executorState[owner]; !ok {
+		if owner, ok := owners[r.ExecutorID]; ok {
 			executorState[owner] = nil
 		}
 	}

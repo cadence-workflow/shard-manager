@@ -1,18 +1,22 @@
 package cache
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-const testRangeNamespace = "range-namespace"
+var testRangeNamespace = config.Namespace{Name: "range-namespace", Type: config.NamespaceTypeRange}
 
 // testCover builds the smallest valid cover, one range over the whole key space.
 func testCover(t *testing.T, owner string) []*store.RangeAssignment {
@@ -52,13 +56,13 @@ func TestShardCache_RangeCoverFollowsNamespaceState(t *testing.T) {
 		{name: "stale snapshot is dropped whole", initial: testCover(t, "old"), next: testCover(t, "stale"), nextRev: 1, wantOwner: "old", wantExecutors: map[string][]string{"old": nil}},
 		{name: "owner without a metadata record is left out", next: testCover(t, "unregistered"), nextRev: 3, wantApplied: true, wantOwner: "unregistered", wantExecutors: map[string][]string{}},
 		{
-			name:          "owner with shards keeps them",
+			name:          "stored shards are dropped",
 			next:          testCover(t, "new"),
-			nextShards:    map[string]store.AssignedState{"new": {AssignedShards: map[string]*types.ShardAssignment{"shard-1": {}}}},
+			nextShards:    map[string]store.AssignedState{"new": {AssignedShards: map[string]*types.ShardAssignment{"shard-1": {}}}, "old": {AssignedShards: map[string]*types.ShardAssignment{"shard-2": {}}}},
 			nextRev:       3,
 			wantApplied:   true,
 			wantOwner:     "new",
-			wantExecutors: map[string][]string{"new": {"shard-1"}},
+			wantExecutors: map[string][]string{"new": nil},
 		},
 	}
 
@@ -89,4 +93,24 @@ func TestShardCache_RangeCoverFollowsNamespaceState(t *testing.T) {
 			assert.Equal(t, tt.wantOwner, snapshot.RangeCover.Ranges()[0].ExecutorID)
 		})
 	}
+}
+
+func TestShardCache_FixedNamespaceIgnoresRanges(t *testing.T) {
+	c := newTestShardCache(t, "fixed-namespace", nil)
+	state := namespaceState(2, map[string]testExecutor{"exec-1": {shards: []string{"shard-1"}}})
+	state.Ranges = testCover(t, "exec-1")
+	require.True(t, c.applyNamespaceState(state))
+
+	assert.Nil(t, c.GetShardAssignments().RangeCover)
+}
+
+func TestShardCache_GetShardOwner_RangeNamespace(t *testing.T) {
+	// A range namespace's cache must answer without reading the store.
+	// The deadline stops the test from hanging if it does read.
+	c := newShardCache(testRangeNamespace, store.NewMockStore(gomock.NewController(t)), testlogger.New(t), clock.NewMockedTimeSource())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := c.GetShardOwner(ctx, "shard-1")
+	assert.ErrorIs(t, err, store.ErrShardNotFound)
 }

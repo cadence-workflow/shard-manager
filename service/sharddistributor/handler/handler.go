@@ -76,10 +76,6 @@ func (h *handlerImpl) GetShardOwner(ctx context.Context, request *types.GetShard
 		return nil, err
 	}
 
-	if ns.Config().Type == config.NamespaceTypeRange {
-		return nil, &types.ShardNotFoundError{Namespace: request.Namespace, ShardKey: request.ShardKey}
-	}
-
 	shardOwner, err := ns.Cache().GetShardOwner(ctx, request.ShardKey)
 
 	if errors.Is(err, store.ErrShardDrained) {
@@ -112,10 +108,6 @@ func (h *handlerImpl) InspectShard(ctx context.Context, request *types.GetShardO
 	ns, err := h.namespaces.Get(request.Namespace)
 	if err != nil {
 		return nil, err
-	}
-
-	if ns.Config().Type == config.NamespaceTypeRange {
-		return nil, &types.ShardNotFoundError{Namespace: request.Namespace, ShardKey: request.ShardKey}
 	}
 
 	shardOwner, err := ns.Cache().GetShardOwner(ctx, request.ShardKey)
@@ -281,28 +273,18 @@ func (h *handlerImpl) ListNamespaces(_ context.Context, _ *types.ListNamespacesR
 	return &types.ListNamespacesResponse{Namespaces: result}, nil
 }
 
-func toWatchNamespaceStateResponse(state store.AssignmentSnapshot, cfg config.Namespace) *types.WatchNamespaceStateResponse {
-	executors := toTypesExecutorShardAssignments(state.ExecutorToShards)
-	var ranges []*types.RangeAssignment
-	if cfg.Type == config.NamespaceTypeRange {
-		// A range namespace's stored shard assignments can only be left over from a fixed one.
-		// Executors stay listed, since clients resolve range owners through them.
-		for _, executor := range executors {
-			executor.AssignedShards = []*types.Shard{}
-		}
-		ranges = toTypesRangeAssignments(state.RangeCover)
-	}
+func toWatchNamespaceStateResponse(state store.AssignmentSnapshot, shardNum int64) *types.WatchNamespaceStateResponse {
 	return &types.WatchNamespaceStateResponse{
-		Executors:          executors,
+		Executors:          toTypesExecutorShardAssignments(state.ExecutorToShards),
 		DrainedShardKeys:   slices.Sorted(maps.Keys(state.DrainedShards)),
-		RangeAssignments:   ranges,
+		RangeAssignments:   toTypesRangeAssignments(state.RangeCover),
 		AssignmentRevision: state.AssignmentRevision,
-		ShardNum:           cfg.ShardNum,
+		ShardNum:           shardNum,
 	}
 }
 
 func (h *handlerImpl) sendWatchResponse(ns manager.Namespace, server WatchNamespaceStateServer) error {
-	err := server.Send(toWatchNamespaceStateResponse(ns.Cache().GetShardAssignments(), ns.Config()))
+	err := server.Send(toWatchNamespaceStateResponse(ns.Cache().GetShardAssignments(), ns.Config().ShardNum))
 	if err != nil {
 		return fmt.Errorf("send response: %w", err)
 	}
@@ -366,7 +348,7 @@ func (h *handlerImpl) GetNamespaceStateIfNewer(_ context.Context, request *types
 	if !newer {
 		return &types.GetNamespaceStateIfNewerResponse{AssignmentRevision: snapshot.AssignmentRevision}, nil
 	}
-	state := toWatchNamespaceStateResponse(snapshot, ns.Config())
+	state := toWatchNamespaceStateResponse(snapshot, ns.Config().ShardNum)
 	return &types.GetNamespaceStateIfNewerResponse{AssignmentRevision: state.AssignmentRevision, State: state}, nil
 }
 

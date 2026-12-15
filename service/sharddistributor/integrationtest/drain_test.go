@@ -20,3 +20,19 @@ func TestHostDrainMovesShardsOffTheDrainedHost(t *testing.T) {
 	drainedExecutor.WaitForShardCount(t, 0)
 	receivingExecutor.WaitForShardCount(t, numShards)
 }
+
+func TestUndrainedHostIsAssignedShardsAgain(t *testing.T) {
+	numShards := 8
+	undrainedHostname := "undrained-host"
+
+	cluster := testcluster.New(t, testcluster.Options{ShardNum: int64(numShards)})
+	undrainedExecutor := cluster.StartExecutor(t, undrainedHostname)
+	otherExecutor := cluster.StartExecutor(t, "other-host")
+	cluster.WaitForAllShardsRunning(t, undrainedExecutor, otherExecutor)
+
+	cluster.DrainHost(t, undrainedHostname)
+	undrainedExecutor.WaitForShardCount(t, 0)
+
+	cluster.UndrainHost(t, undrainedHostname)
+	undrainedExecutor.WaitForAnyShard(t)
+}

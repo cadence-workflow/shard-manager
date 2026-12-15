@@ -139,6 +139,18 @@ func (c *Cluster) DrainHost(t *testing.T, hostname string) {
 	require.NoError(t, err)
 }
 
+// UndrainHost undrains a host the way an operator does, so its executors can be assigned shards again.
+func (c *Cluster) UndrainHost(t *testing.T, hostname string) {
+	t.Helper()
+
+	request := &types.UndrainHostsRequest{
+		Namespace: c.Namespace,
+		Hostnames: []string{hostname},
+	}
+	_, err := c.API.UndrainHosts(context.Background(), request)
+	require.NoError(t, err)
+}
+
 // newDispatcher returns a dispatcher that serves gRPC on a free local port and calls itself.
 func newDispatcher(t *testing.T) *yarpc.Dispatcher {
 	t.Helper()

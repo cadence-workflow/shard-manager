@@ -93,8 +93,6 @@ func (p *idleShardProcessor) GetShardReport() executorclient.ShardReport {
 	return executorclient.ShardReport{Status: types.ShardStatusREADY}
 }
 
-func (p *idleShardProcessor) SetShardStatus(types.ShardStatus) {}
-
 func (idleShardProcessorFactory) NewShardProcessor(string) (*idleShardProcessor, error) {
 	return &idleShardProcessor{}, nil
 }

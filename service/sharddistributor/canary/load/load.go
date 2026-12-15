@@ -330,8 +330,6 @@ func (p *shardProcessor) GetShardReport() executorclient.ShardReport {
 	return executorclient.ShardReport{ShardLoad: 1.0, Status: types.ShardStatusREADY}
 }
 
-func (p *shardProcessor) SetShardStatus(types.ShardStatus) {}
-
 type shardProcessorFactory struct{}
 
 func (f *shardProcessorFactory) NewShardProcessor(string) (*shardProcessor, error) {

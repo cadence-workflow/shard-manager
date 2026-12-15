@@ -49,7 +49,6 @@ type ShardProcessor interface {
 	Start(ctx context.Context) error
 	Stop()
 	GetShardReport() ShardReport
-	SetShardStatus(types.ShardStatus)
 }
 
 type ShardProcessorFactory[SP ShardProcessor] interface {
@@ -189,7 +188,6 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		logger:                params.Logger,
 		shardProcessorFactory: params.ShardProcessorFactory,
 		heartBeatInterval:     namespaceConfig.HeartBeatInterval,
-		ttlShard:              namespaceConfig.TTLShard,
 		namespace:             namespaceConfig.Namespace,
 		executorID:            executorID,
 		timeSource:            params.TimeSource,

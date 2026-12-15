@@ -155,14 +155,17 @@ func TestRebalanceRanges(t *testing.T) {
 					})
 			}
 
-			err := processor.rebalanceShards(context.Background())
+			err := processor.rebalance(context.Background())
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			// Range namespaces emit the namespace metrics too.
-			assert.Contains(t, testScope.Snapshot().Gauges(), "test.shard_distributor_drained_hosts+namespace=test-ns,namespace_type=range,operation=ShardAssignLoop")
+			// Range namespaces emit the shared namespace metrics, but no shard-only metrics.
+			gauges := testScope.Snapshot().Gauges()
+			assert.Contains(t, gauges, "test.shard_distributor_drained_hosts+namespace=test-ns,namespace_type=range,operation=ShardAssignLoop")
+			assert.NotContains(t, gauges, "test.shard_distributor_active_shards+namespace=test-ns,namespace_type=range,operation=ShardAssignLoop")
+			assert.NotContains(t, gauges, "test.shard_distributor_max_executors_per_shard+namespace=test-ns,namespace_type=range,operation=ShardAssignLoop")
 		})
 	}
 }

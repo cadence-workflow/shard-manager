@@ -20,16 +20,15 @@ const initialRangeBits = 6
 
 func (p *namespaceProcessor) rebalanceRanges(ctx context.Context, namespaceState *store.NamespaceState, metricsLoopScope metrics.Scope) error {
 	executors := p.classifyExecutors(namespaceState)
-	cover, err := p.rangeCover(ctx, namespaceState, executors.assignable, metricsLoopScope)
+	cover, err := p.getOrCreateRangeCover(ctx, namespaceState, executors.assignable, metricsLoopScope)
 	if err != nil {
 		return err
 	}
 	return p.deleteStaleNonOwners(ctx, cover, executors.stale)
 }
 
-// rangeCover returns the stored cover, or writes an initial one when none is stored.
-// It returns nil when none is stored and no executor can own one.
-func (p *namespaceProcessor) rangeCover(ctx context.Context, namespaceState *store.NamespaceState, assignableExecutors map[string]struct{}, metricsLoopScope metrics.Scope) (*store.RangeCover, error) {
+// A nil cover means none is stored and no executor can own one.
+func (p *namespaceProcessor) getOrCreateRangeCover(ctx context.Context, namespaceState *store.NamespaceState, assignableExecutors map[string]struct{}, metricsLoopScope metrics.Scope) (*store.RangeCover, error) {
 	if len(namespaceState.Ranges) > 0 {
 		cover, err := store.NewRangeCover(namespaceState.Ranges)
 		if err != nil {

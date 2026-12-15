@@ -170,7 +170,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 	updateChan, subscribeErr := p.shardStore.SubscribeToExecutorStatusChanges(ctx, p.namespaceCfg.Name)
 
 	// Perform an initial rebalance on startup, even without a subscription.
-	if err := p.rebalanceShards(ctx); err != nil {
+	if err := p.rebalance(ctx); err != nil {
 		p.logRebalanceError("initial rebalance failed", "initial rebalance version conflict", err)
 	}
 	// Changes that arrived during the initial rebalance are queued, so they wait for the cooldown too.
@@ -200,7 +200,7 @@ func (p *namespaceProcessor) runTerm(ctx context.Context) {
 		}
 
 		p.logger.Info("Rebalancing triggered by state change")
-		if err := p.rebalanceShards(ctx); err != nil {
+		if err := p.rebalance(ctx); err != nil {
 			p.logRebalanceError("rebalance failed", "rebalance version conflict", err)
 		}
 	}
@@ -301,8 +301,7 @@ func (p *namespaceProcessor) identifyStaleShardStats(namespaceState *store.Names
 	return staleShardStats
 }
 
-// rebalanceShards is the core logic for distributing shards among active executors.
-func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
+func (p *namespaceProcessor) rebalance(ctx context.Context) (err error) {
 	metricsLoopScope := p.metricsClient.Scope(
 		metrics.ShardDistributorAssignLoopScope,
 		metrics.NamespaceTag(p.namespaceCfg.Name),
@@ -326,15 +325,21 @@ func (p *namespaceProcessor) rebalanceShards(ctx context.Context) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
 	defer cancel()
 
-	return p.rebalanceShardsImpl(ctx, metricsLoopScope)
-}
-
-func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoopScope metrics.Scope) (err error) {
 	namespaceState, err := p.shardStore.GetState(ctx, p.namespaceCfg.Name)
 	if err != nil {
 		return fmt.Errorf("get state: %w", err)
 	}
 	p.emitNamespaceStateMetrics(namespaceState, metricsLoopScope)
+	if p.namespaceCfg.Type == config.NamespaceTypeRange {
+		return p.rebalanceRanges(ctx, namespaceState, metricsLoopScope)
+	}
+	return p.rebalanceShards(ctx, namespaceState, metricsLoopScope)
+}
+
+// rebalanceShards is the core logic for distributing shards among active executors.
+func (p *namespaceProcessor) rebalanceShards(ctx context.Context, namespaceState *store.NamespaceState, metricsLoopScope metrics.Scope) error {
+	p.emitActiveShardMetric(namespaceState.ShardAssignments, metricsLoopScope)
+	p.emitMaxOwnersPerShardMetric(namespaceState.ShardAssignments, metricsLoopScope)
 
 	executors := p.classifyExecutors(namespaceState)
 	if len(executors.assignable) == 0 {
@@ -371,8 +376,6 @@ func (p *namespaceProcessor) rebalanceShardsImpl(ctx context.Context, metricsLoo
 }
 
 func (p *namespaceProcessor) emitNamespaceStateMetrics(namespaceState *store.NamespaceState, metricsLoopScope metrics.Scope) {
-	p.emitActiveShardMetric(namespaceState.ShardAssignments, metricsLoopScope)
-	p.emitMaxOwnersPerShardMetric(namespaceState.ShardAssignments, metricsLoopScope)
 	p.emitOldestExecutorHeartbeatLag(namespaceState, metricsLoopScope)
 	p.emitExecutorMetric(namespaceState, metricsLoopScope)
 	metricsLoopScope.UpdateGauge(metrics.ShardDistributorDrainedHosts, float64(len(namespaceState.DrainedHosts)))

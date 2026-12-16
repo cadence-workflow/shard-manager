@@ -2,7 +2,6 @@ package assignment
 
 import (
 	"maps"
-	"slices"
 )
 
 // Step is a set of executor changes that fit in one write, and the distribution they leave.
@@ -15,67 +14,6 @@ type Step struct {
 
 func (s Step) changesNothing() bool {
 	return len(s.ExecutorsToWrite) == 0 && len(s.ExecutorsToDelete) == 0
-}
-
-// shardChange moves one shard from its current owner to its planned owner. from is empty when the shard has
-// no owner, and to is empty when no executor should own it anymore.
-type shardChange struct {
-	shardID string
-	from    string
-	to      string
-}
-
-func (c shardChange) applyTo(distribution *Distribution) {
-	if c.to == "" {
-		distribution.unassign(c.shardID)
-		return
-	}
-	distribution.Assign(c.shardID, c.to)
-}
-
-func (c shardChange) affectedExecutors() []string {
-	var affectedExecutors []string
-	if c.from != "" {
-		affectedExecutors = append(affectedExecutors, c.from)
-	}
-	if c.to != "" {
-		affectedExecutors = append(affectedExecutors, c.to)
-	}
-	return affectedExecutors
-}
-
-// changedExecutorSet holds the executors a step changes, at most as many as one AssignShards request holds.
-type changedExecutorSet struct {
-	executorIDs         map[string]struct{}
-	maxChangedExecutors int
-}
-
-// tryAdd adds the executors only if they all fit, and returns whether they did.
-func (s *changedExecutorSet) tryAdd(executorIDs ...string) bool {
-	executorsAfterAdd := len(s.executorIDs)
-	for _, executorID := range executorIDs {
-		if _, alreadyAdded := s.executorIDs[executorID]; !alreadyAdded {
-			executorsAfterAdd++
-		}
-	}
-	if executorsAfterAdd > s.maxChangedExecutors {
-		return false
-	}
-	for _, executorID := range executorIDs {
-		s.executorIDs[executorID] = struct{}{}
-	}
-	return true
-}
-
-func (s *changedExecutorSet) without(excludedExecutorIDs []string) []string {
-	var remainingExecutorIDs []string
-	for executorID := range s.executorIDs {
-		isExcluded := slices.Contains(excludedExecutorIDs, executorID)
-		if !isExcluded {
-			remainingExecutorIDs = append(remainingExecutorIDs, executorID)
-		}
-	}
-	return remainingExecutorIDs
 }
 
 // Steps returns the steps that move storedDistribution to plannedDistribution, each changing at

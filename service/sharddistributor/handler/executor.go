@@ -52,7 +52,8 @@ func NewExecutorHandler(
 }
 
 func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbeatRequest) (*types.ExecutorHeartbeatResponse, error) {
-	if _, err := h.namespaces.Get(request.Namespace); err != nil {
+	ns, err := h.namespaces.Get(request.Namespace)
+	if err != nil {
 		return nil, err
 	}
 
@@ -84,6 +85,10 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 	err = h.storage.RecordHeartbeat(ctx, request.Namespace, request.ExecutorID, newHeartbeat)
 	if err != nil {
 		return nil, &types.InternalServiceError{Message: fmt.Sprintf("failed to record heartbeat: %v", err)}
+	}
+
+	if ns.Config().Type == config.NamespaceTypeRange {
+		return rangeHeartbeatResponse(ns.Cache().RangeCover(), request.ExecutorID)
 	}
 
 	h.recordShardStatistics(ctx, request, executorState.Assignment, executorState.Statistics, heartbeatTime)
@@ -193,6 +198,17 @@ func _convertResponse(shards *store.AssignedState, mode types.MigrationMode) *ty
 	return res
 }
 
+func rangeHeartbeatResponse(cover *store.RangeCover, executorID string) (*types.ExecutorHeartbeatResponse, error) {
+	if cover == nil {
+		// An empty response makes the executor drop all its ranges, so a missing cover is an error.
+		return nil, &types.InternalServiceError{Message: "no range cover: none is stored yet, or this host has not loaded it"}
+	}
+	return &types.ExecutorHeartbeatResponse{
+		RangeAssignments: toTypesRangeAssignmentsFromSlice(ownedRanges(cover, executorID)),
+		MigrationMode:    types.MigrationModeONBOARDED,
+	}, nil
+}
+
 func validateMetadata(metadata map[string]string) error {
 	if len(metadata) > _maxMetadataKeys {
 		return fmt.Errorf("metadata has %d keys, which exceeds the maximum of %d", len(metadata), _maxMetadataKeys)
@@ -232,6 +248,17 @@ func filterNewlyAssignedShardIDs(previousHeartbeat *store.HeartbeatState, assign
 	}
 
 	return newAssignedShardIDs
+}
+
+// ownedRanges returns the executor's ranges in cover order.
+func ownedRanges(cover *store.RangeCover, executorID string) []*store.RangeAssignment {
+	var owned []*store.RangeAssignment
+	for _, r := range cover.Ranges() {
+		if r.ExecutorID == executorID {
+			owned = append(owned, r)
+		}
+	}
+	return owned
 }
 
 func shardInReportedShards(reportedShards map[string]*types.ShardStatusReport, shardID string) bool {

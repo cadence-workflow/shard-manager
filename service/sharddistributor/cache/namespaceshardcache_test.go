@@ -18,6 +18,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/log/testlogger"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
@@ -464,12 +465,12 @@ func setupShardCacheTestCase(t *testing.T) *shardCacheTestCase {
 		Return((<-chan struct{})(tc.changeCh), nil).
 		AnyTimes()
 
-	tc.c = newShardCache(tc.namespace, tc.store, testlogger.New(t), tc.timeSource)
+	tc.c = newShardCache(config.Namespace{Name: tc.namespace, Type: config.NamespaceTypeFixed}, tc.store, testlogger.New(t), tc.timeSource)
 	return tc
 }
 
 func newTestShardCache(t *testing.T, namespace string, executorStore store.Store) *shardCache {
-	return newShardCache(namespace, executorStore, testlogger.New(t), clock.NewMockedTimeSource())
+	return newShardCache(config.Namespace{Name: namespace, Type: config.NamespaceTypeFixed}, executorStore, testlogger.New(t), clock.NewMockedTimeSource())
 }
 
 // state builds a namespace snapshot holding the test case's executor with shard-1 assigned.

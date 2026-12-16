@@ -36,6 +36,8 @@ type Client interface {
 
 type ExecutorMetadata map[string]string
 
+type ExecutorTags map[string]string
+
 type Hostname string
 
 type ShardReport struct {
@@ -47,7 +49,6 @@ type ShardProcessor interface {
 	Start(ctx context.Context) error
 	Stop()
 	GetShardReport() ShardReport
-	SetShardStatus(types.ShardStatus)
 }
 
 type ShardProcessorFactory[SP ShardProcessor] interface {
@@ -105,6 +106,10 @@ type Params[SP ShardProcessor] struct {
 	// Hostname is the name this executor reports as its host
 	// When empty it is set to os.Hostname
 	Hostname Hostname `optional:"true"`
+
+	// Tags are identifying attributes of the executor, such as its zone.
+	// They are fixed when the executor is created.
+	Tags ExecutorTags `optional:"true"`
 
 	// Enabled gates whether the executor heartbeats to the shard distributor.
 	// It is consulted on every heartbeat tick so callers can roll the executor
@@ -183,7 +188,6 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		logger:                params.Logger,
 		shardProcessorFactory: params.ShardProcessorFactory,
 		heartBeatInterval:     namespaceConfig.HeartBeatInterval,
-		ttlShard:              namespaceConfig.TTLShard,
 		namespace:             namespaceConfig.Namespace,
 		executorID:            executorID,
 		timeSource:            params.TimeSource,
@@ -200,6 +204,7 @@ func newExecutorWithConfig[SP ShardProcessor](params Params[SP], namespaceConfig
 		namespaceConfig.Namespace,
 		executorID,
 		sanitizedHostname,
+		params.Tags,
 		executor,
 		hostMetricsScope,
 		namespaceConfig.HeartBeatInterval,

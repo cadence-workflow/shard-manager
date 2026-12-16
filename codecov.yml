@@ -56,6 +56,7 @@ ignore:
   - "common/persistence/nosql/nosqlplugin/dynamodb/**"
   - "common/persistence/nosql/nosqlplugin/mongodb/**"
   - "common/types/shared.go" # 8k lines of getters. Not worth testing manually but consider switching to generated code.
+  - "common/types/sharddistributor.go" # nil-safe getters every type gets by convention, not worth testing manually
   - "host/**"
   - "service/frontend/service.go"
   - "service/history/constants/test_constants.go"

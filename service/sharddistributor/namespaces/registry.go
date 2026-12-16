@@ -60,11 +60,17 @@ func validate(ns config.Namespace) error {
 	if strings.HasPrefix(ns.Name, "_") {
 		return errors.New("name must not start with an underscore")
 	}
-	if ns.Type != config.NamespaceTypeFixed {
-		return fmt.Errorf("unknown type %q, must be %q", ns.Type, config.NamespaceTypeFixed)
-	}
-	if ns.ShardNum <= 0 {
-		return fmt.Errorf("shardNum must be positive, got %d", ns.ShardNum)
+	switch ns.Type {
+	case config.NamespaceTypeFixed:
+		if ns.ShardNum <= 0 {
+			return fmt.Errorf("shardNum must be positive, got %d", ns.ShardNum)
+		}
+	case config.NamespaceTypeRange:
+		if ns.ShardNum != 0 {
+			return fmt.Errorf("shardNum must not be set for type %q, got %d", config.NamespaceTypeRange, ns.ShardNum)
+		}
+	default:
+		return fmt.Errorf("unknown type %q, must be %q or %q", ns.Type, config.NamespaceTypeFixed, config.NamespaceTypeRange)
 	}
 	return nil
 }

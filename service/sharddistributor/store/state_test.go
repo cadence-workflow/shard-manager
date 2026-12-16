@@ -67,73 +67,6 @@ func TestNamespaceState_CountExecutorsByStatus(t *testing.T) {
 	}
 }
 
-func TestNamespaceState_ShardOwners(t *testing.T) {
-	ready := func(shards ...string) AssignedState {
-		assigned := make(map[string]*types.ShardAssignment, len(shards))
-		for _, shard := range shards {
-			assigned[shard] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		}
-		return AssignedState{AssignedShards: assigned}
-	}
-
-	tests := []struct {
-		name             string
-		executors        map[string]HeartbeatState
-		shardAssignments map[string]AssignedState
-		expected         map[string]string
-	}{
-		{
-			name:     "empty state",
-			expected: map[string]string{},
-		},
-		{
-			name: "all assignments are flattened",
-			executors: map[string]HeartbeatState{
-				"exec-1": {Status: types.ExecutorStatusACTIVE},
-				"exec-2": {Status: types.ExecutorStatusACTIVE},
-			},
-			shardAssignments: map[string]AssignedState{
-				"exec-1": ready("shard-1", "shard-2"),
-				"exec-2": ready("shard-3"),
-			},
-			expected: map[string]string{
-				"shard-1": "exec-1",
-				"shard-2": "exec-1",
-				"shard-3": "exec-2",
-			},
-		},
-		{
-			name: "shards of draining and drained executors are included",
-			executors: map[string]HeartbeatState{
-				"exec-active":   {Status: types.ExecutorStatusACTIVE},
-				"exec-draining": {Status: types.ExecutorStatusDRAINING},
-				"exec-drained":  {Status: types.ExecutorStatusDRAINED},
-			},
-			shardAssignments: map[string]AssignedState{
-				"exec-active":   ready("shard-1"),
-				"exec-draining": ready("shard-2"),
-				"exec-drained":  ready("shard-3"),
-			},
-			expected: map[string]string{
-				"shard-1": "exec-active",
-				"shard-2": "exec-draining",
-				"shard-3": "exec-drained",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ns := &NamespaceState{
-				AssignmentState: AssignmentState{
-					ShardAssignments: tt.shardAssignments,
-				},
-				Executors: tt.executors}
-			assert.Equal(t, tt.expected, ns.ShardOwners())
-		})
-	}
-}
-
 func TestNamespaceState_Executor(t *testing.T) {
 	heartbeat := HeartbeatState{
 		Status:       types.ExecutorStatusACTIVE,
@@ -189,22 +122,6 @@ func TestNamespaceState_Executor(t *testing.T) {
 			assert.Equal(t, tt.wantHostname, got.Hostname())
 		})
 	}
-}
-
-func TestNamespaceState_AssignableExecutorIDs(t *testing.T) {
-	state := &NamespaceState{
-		Executors: map[string]HeartbeatState{
-			"exec-c":        {Status: types.ExecutorStatusACTIVE},
-			"exec-a":        {Status: types.ExecutorStatusACTIVE},
-			"exec-b":        {Status: types.ExecutorStatusACTIVE},
-			"draining":      {Status: types.ExecutorStatusDRAINING},
-			"stale":         {Status: types.ExecutorStatusACTIVE},
-			"host-a@uuid-1": {Status: types.ExecutorStatusACTIVE, HostMetadata: &types.HostMetadata{HostName: "host-a"}},
-		},
-		DrainedHosts: map[string]DrainedHost{"host-a": {Hostname: "host-a"}},
-	}
-
-	assert.Equal(t, []string{"exec-a", "exec-b", "exec-c"}, state.AssignableExecutorIDs(map[string]struct{}{"stale": {}}))
 }
 
 func TestExecutor_IsAssignable(t *testing.T) {

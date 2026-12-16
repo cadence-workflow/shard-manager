@@ -24,18 +24,6 @@ func JitInt64(input int64, coefficient float64) int64 {
 	return base + addon
 }
 
-// JitFloat64 return random number from (1-coefficient)*input to (1+coefficient)*input, inclusive, exclusive
-func JitFloat64(input float64, coefficient float64) float64 {
-	validateCoefficient(coefficient)
-	if coefficient == 0 || input == 0 {
-		return input
-	}
-
-	base := input * (1 - coefficient)
-	addon := rand.Float64() * 2 * (input - base)
-	return base + addon
-}
-
 func validateCoefficient(coefficient float64) {
 	if coefficient < 0 || coefficient > 1 {
 		panic("coefficient cannot be < 0 or > 1")

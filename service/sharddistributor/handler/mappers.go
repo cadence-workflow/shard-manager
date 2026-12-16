@@ -151,7 +151,10 @@ func toTypesRangeAssignments(cover *store.RangeCover) []*types.RangeAssignment {
 	if cover == nil {
 		return nil
 	}
-	ranges := cover.Ranges()
+	return toTypesRangeAssignmentsFromSlice(cover.Ranges())
+}
+
+func toTypesRangeAssignmentsFromSlice(ranges []*store.RangeAssignment) []*types.RangeAssignment {
 	out := make([]*types.RangeAssignment, 0, len(ranges))
 	for _, r := range ranges {
 		out = append(out, &types.RangeAssignment{

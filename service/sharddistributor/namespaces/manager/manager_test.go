@@ -28,6 +28,7 @@ func TestNew(t *testing.T) {
 	cfg := config.ShardDistribution{Namespaces: []config.Namespace{
 		{Name: "a", Type: config.NamespaceTypeFixed, ShardNum: 1},
 		{Name: "b", Type: config.NamespaceTypeFixed, ShardNum: 2},
+		{Name: "c", Type: config.NamespaceTypeRange},
 	}}
 
 	mockStore := store.NewMockStore(gomock.NewController(t))
@@ -64,6 +65,11 @@ func TestNew(t *testing.T) {
 			namespace:  "b",
 			wantConfig: config.Namespace{Name: "b", Type: config.NamespaceTypeFixed, ShardNum: 2},
 		},
+		{
+			name:       "c",
+			namespace:  "c",
+			wantConfig: config.Namespace{Name: "c", Type: config.NamespaceTypeRange},
+		},
 		{name: "unknown", namespace: "unknown", wantErr: &types.NamespaceNotFoundError{Namespace: "unknown"}},
 	}
 	for _, tt := range tests {
@@ -80,7 +86,28 @@ func TestNew(t *testing.T) {
 		})
 	}
 
-	assert.Len(t, m.List(), 2)
+	assert.Len(t, m.List(), 3)
+}
+
+func TestNew_RangeNamespaceCache(t *testing.T) {
+	m := New(Params{
+		Registry:        namespaces.MustNewRegistry(config.ShardDistribution{Namespaces: []config.Namespace{{Name: "range", Type: config.NamespaceTypeRange}}}),
+		Store:           store.NewMockStore(gomock.NewController(t)),
+		Logger:          testlogger.New(t),
+		MetricsClient:   metrics.NewNoopMetricsClient(),
+		TimeSource:      clock.NewRealTimeSource(),
+		ElectionFactory: stubElectionFactory{onStop: func() {}},
+		Lifecycle:       fxtest.NewLifecycle(t),
+	})
+	ns, err := m.Get("range")
+	require.NoError(t, err)
+
+	// A range namespace's cache must answer without reading the store.
+	// The deadline stops the test from hanging if it does read.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err = ns.Cache().GetShardOwner(ctx, "1")
+	assert.ErrorIs(t, err, store.ErrShardNotFound)
 }
 
 func TestStartStop(t *testing.T) {

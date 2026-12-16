@@ -39,7 +39,6 @@ var Module = fx.Module("sharddistributor",
 type serversParams struct {
 	fx.In
 
-	Namespaces       *namespaces.Registry
 	NamespaceManager *manager.Manager
 
 	Logger        log.Logger
@@ -70,7 +69,7 @@ func provideServers(params serversParams) ServersResult {
 	wrappedHandler := metered.NewMetricsHandler(rawHandler, params.Logger, params.MetricsClient)
 	wrappedHandler = accesscontrolled.NewHandler(wrappedHandler, params.Authorizer)
 
-	executorHandler := handler.NewExecutorHandler(params.Logger, params.Namespaces, params.Store, params.TimeSource, params.Config, params.MetricsClient)
+	executorHandler := handler.NewExecutorHandler(params.Logger, params.NamespaceManager, params.Store, params.TimeSource, params.Config, params.MetricsClient)
 	wrappedExecutor := metered.NewExecutorMetricsExecutor(executorHandler, params.Logger, params.MetricsClient)
 
 	params.Lifecycle.Append(fx.StartStopHook(rawHandler.Start, rawHandler.Stop))

@@ -52,8 +52,6 @@ func (p *ShardProcessor) GetShardReport() executorclient.ShardReport {
 	return report
 }
 
-func (p *ShardProcessor) SetShardStatus(types.ShardStatus) {}
-
 func (p *ShardProcessor) Start(context.Context) error { return nil }
 
 func (p *ShardProcessor) Stop() {}

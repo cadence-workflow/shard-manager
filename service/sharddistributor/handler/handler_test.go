@@ -20,7 +20,10 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
 )
 
-const _testNamespaceFixed = "test-fixed"
+const (
+	_testNamespaceFixed = "test-fixed"
+	_testNamespaceRange = "test-range"
+)
 
 // newTestHandler creates a handlerImpl serving the namespaces of cfg, all backed by mockCache.
 func newTestHandler(t *testing.T, cfg config.ShardDistribution, mockStore *store.MockStore, mockCache *cache.MockShardCache) *handlerImpl {
@@ -660,6 +663,10 @@ func TestGetFullNamespaceState_success(t *testing.T) {
 	lastAssignmentUpdate := lastHeartbeat.Add(2 * time.Minute)
 	previousHeartbeat := lastHeartbeat.Add(-2 * time.Minute)
 	drainedAt := lastHeartbeat.Add(-3 * time.Minute)
+	lower, err := types.NewRange(make([]byte, 8), []byte{0x80, 0, 0, 0, 0, 0, 0, 0})
+	require.NoError(t, err)
+	upper, err := types.NewFinalRange([]byte{0x80, 0, 0, 0, 0, 0, 0, 0})
+	require.NoError(t, err)
 
 	ctrl := gomock.NewController(t)
 	mockStorage := store.NewMockStore(ctrl)
@@ -683,6 +690,10 @@ func TestGetFullNamespaceState_success(t *testing.T) {
 			DrainedShards: map[string]struct{}{
 				"shard3": {},
 				"shard2": {},
+			},
+			Ranges: []*store.RangeAssignment{
+				{ID: "upper", Range: upper, ExecutorID: "executor1", Status: types.AssignmentStatusREADY},
+				{ID: "lower", Range: lower, ExecutorID: "executor1", Status: types.AssignmentStatusREADY},
 			},
 		},
 		Executors: map[string]store.HeartbeatState{
@@ -756,6 +767,10 @@ func TestGetFullNamespaceState_success(t *testing.T) {
 				DrainedBy: "operator",
 				Reason:    "maintenance",
 			},
+		},
+		RangeAssignments: []*types.RangeAssignment{
+			{ID: "lower", Range: lower, ExecutorID: "executor1", Status: types.AssignmentStatusREADY},
+			{ID: "upper", Range: upper, ExecutorID: "executor1", Status: types.AssignmentStatusREADY},
 		},
 	}
 	require.Equal(t, expectedResponse, actualResponse)
@@ -853,6 +868,34 @@ func TestGetNamespaceState_heartbeatWithoutAssignments(t *testing.T) {
 	require.Equal(t, types.ExecutorStatusDRAINING, ex.Status)
 	require.Equal(t, now, ex.LastHeartbeat)
 	require.Empty(t, ex.AssignedShards)
+}
+
+func TestGetNamespaceState_rangeNamespaceShowsNoShards(t *testing.T) {
+	cfg := config.ShardDistribution{
+		Namespaces: []config.Namespace{
+			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},
+		},
+	}
+
+	ctrl := gomock.NewController(t)
+	mockStorage := store.NewMockStore(ctrl)
+	// A namespace switched from fixed can still have stored shard assignments, which must not be shown.
+	mockStorage.EXPECT().GetState(gomock.Any(), _testNamespaceRange).Return(&store.NamespaceState{
+		AssignmentState: store.AssignmentState{
+			ShardAssignments: map[string]store.AssignedState{
+				"executor1": {AssignedShards: map[string]*types.ShardAssignment{"shard1": {Status: types.AssignmentStatusREADY}}},
+			},
+		},
+		Executors: map[string]store.HeartbeatState{
+			"executor1": {Status: types.ExecutorStatusACTIVE},
+		}}, nil)
+
+	h := newTestHandler(t, cfg, mockStorage, cache.NewMockShardCache(ctrl))
+	resp, err := h.GetNamespaceState(context.Background(), &types.GetNamespaceStateRequest{Namespace: _testNamespaceRange})
+	require.NoError(t, err)
+	require.Len(t, resp.Executors, 1)
+	require.Equal(t, "executor1", resp.Executors[0].ExecutorID)
+	require.Empty(t, resp.Executors[0].AssignedShards)
 }
 
 func TestGetExecutorState(t *testing.T) {
@@ -991,6 +1034,34 @@ func TestGetExecutorState_noAssignedState(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.Executor)
 	require.Equal(t, types.ExecutorStatusDRAINING, resp.Executor.Status)
+	require.Empty(t, resp.Executor.AssignedShards)
+}
+
+func TestGetExecutorState_rangeNamespaceShowsNoShards(t *testing.T) {
+	cfg := config.ShardDistribution{
+		Namespaces: []config.Namespace{
+			{Name: _testNamespaceRange, Type: config.NamespaceTypeRange},
+		},
+	}
+
+	ctrl := gomock.NewController(t)
+	mockStorage := store.NewMockStore(ctrl)
+	// A namespace switched from fixed can still have a stored assignment, which must not be shown.
+	mockStorage.EXPECT().GetExecutorState(gomock.Any(), _testNamespaceRange, "executor1").Return(
+		store.ExecutorState{
+			Heartbeat:  &store.HeartbeatState{Status: types.ExecutorStatusACTIVE},
+			Assignment: &store.AssignedState{AssignedShards: map[string]*types.ShardAssignment{"shard1": {Status: types.AssignmentStatusREADY}}},
+		},
+		nil,
+	)
+
+	h := newTestHandler(t, cfg, mockStorage, cache.NewMockShardCache(ctrl))
+	resp, err := h.GetExecutorState(context.Background(), &types.GetExecutorStateRequest{
+		Namespace:  _testNamespaceRange,
+		ExecutorID: "executor1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.ExecutorStatusACTIVE, resp.Executor.Status)
 	require.Empty(t, resp.Executor.AssignedShards)
 }
 

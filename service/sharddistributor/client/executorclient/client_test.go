@@ -76,12 +76,14 @@ func TestNewExecutor_ExecutorID(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
 	var heartbeatedIDs, heartbeatedHosts []string
+	var heartbeatedTags []map[string]string
 	client := NewMockClient(ctrl)
 	client.EXPECT().
 		Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, request *types.ExecutorHeartbeatRequest, _ ...yarpc.CallOption) (*types.ExecutorHeartbeatResponse, error) {
 			heartbeatedIDs = append(heartbeatedIDs, request.ExecutorID)
 			heartbeatedHosts = append(heartbeatedHosts, request.HostMetadata.GetHostName())
+			heartbeatedTags = append(heartbeatedTags, request.Tags)
 			return &types.ExecutorHeartbeatResponse{}, nil
 		}).AnyTimes()
 
@@ -92,6 +94,7 @@ func TestNewExecutor_ExecutorID(t *testing.T) {
 		ShardProcessorFactory: NewMockShardProcessorFactory[*MockShardProcessor](ctrl),
 		TimeSource:            clock.NewMockedTimeSource(),
 		Hostname:              "host-a",
+		Tags:                  ExecutorTags{"zone": "zone-1"},
 		Config: clientcommon.Config{
 			Namespaces: []clientcommon.NamespaceConfig{
 				{
@@ -118,6 +121,7 @@ func TestNewExecutor_ExecutorID(t *testing.T) {
 	assert.Equal(t, []string{first.GetExecutorID(), second.GetExecutorID()}, heartbeatedIDs)
 	assert.Equal(t, []string{"host-a", "host-a"}, heartbeatedHosts)
 	assert.True(t, strings.HasPrefix(first.GetExecutorID(), "host-a@"))
+	assert.Equal(t, []map[string]string{{"zone": "zone-1"}, {"zone": "zone-1"}}, heartbeatedTags)
 }
 
 func TestBuildExecutorID(t *testing.T) {

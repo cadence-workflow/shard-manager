@@ -76,6 +76,15 @@ func (e *Executor) WaitForShardCount(t *testing.T, shardCount int) {
 	}, waitTimeout, pollInterval)
 }
 
+// WaitForAnyShard waits until the executor runs at least one shard.
+func (e *Executor) WaitForAnyShard(t *testing.T) {
+	t.Helper()
+
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.NotEmpty(collect, e.RunningShards(), "shards running on executor %s", e.ID())
+	}, waitTimeout, pollInterval)
+}
+
 func (p *idleShardProcessor) Start(context.Context) error { return nil }
 
 func (p *idleShardProcessor) Stop() {}
@@ -83,8 +92,6 @@ func (p *idleShardProcessor) Stop() {}
 func (p *idleShardProcessor) GetShardReport() executorclient.ShardReport {
 	return executorclient.ShardReport{Status: types.ShardStatusREADY}
 }
-
-func (p *idleShardProcessor) SetShardStatus(types.ShardStatus) {}
 
 func (idleShardProcessorFactory) NewShardProcessor(string) (*idleShardProcessor, error) {
 	return &idleShardProcessor{}, nil

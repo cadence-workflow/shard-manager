@@ -86,6 +86,20 @@ func (mr *MockShardCacheMockRecorder) GetShardOwner(ctx, shardID any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetShardOwner", reflect.TypeOf((*MockShardCache)(nil).GetShardOwner), ctx, shardID)
 }
 
+// RangeCover mocks base method.
+func (m *MockShardCache) RangeCover() *store.RangeCover {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RangeCover")
+	ret0, _ := ret[0].(*store.RangeCover)
+	return ret0
+}
+
+// RangeCover indicates an expected call of RangeCover.
+func (mr *MockShardCacheMockRecorder) RangeCover() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RangeCover", reflect.TypeOf((*MockShardCache)(nil).RangeCover))
+}
+
 // Start mocks base method.
 func (m *MockShardCache) Start() error {
 	m.ctrl.T.Helper()

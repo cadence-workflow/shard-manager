@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/common/log"
 	"github.com/cadence-workflow/shard-manager/common/log/tag"
 	"github.com/cadence-workflow/shard-manager/common/types"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/hostname"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/namespaces/manager"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
@@ -138,7 +140,8 @@ func (h *handlerImpl) GetNamespaceState(ctx context.Context, request *types.GetN
 	h.startWG.Wait()
 
 	namespace := request.GetNamespace()
-	if _, err := h.namespaces.Get(namespace); err != nil {
+	ns, err := h.namespaces.Get(namespace)
+	if err != nil {
 		return nil, err
 	}
 
@@ -150,7 +153,11 @@ func (h *handlerImpl) GetNamespaceState(ctx context.Context, request *types.GetN
 	executors := make([]*types.NamespaceExecutorState, 0, len(state.Executors))
 	for executorID, heartbeat := range state.Executors {
 		assignedState := state.ShardAssignments[executorID]
-		executors = append(executors, toTypesNamespaceExecutorState(executorID, heartbeat, &assignedState))
+		assigned := &assignedState
+		if ns.Config().Type == config.NamespaceTypeRange {
+			assigned = nil
+		}
+		executors = append(executors, toTypesNamespaceExecutorState(executorID, heartbeat, assigned))
 	}
 
 	return &types.GetNamespaceStateResponse{
@@ -174,6 +181,10 @@ func (h *handlerImpl) GetFullNamespaceState(ctx context.Context, request *types.
 		return nil, &types.InternalServiceError{Message: fmt.Sprintf("failed to get full namespace state: %v", err)}
 	}
 
+	ranges := slices.Clone(state.Ranges)
+	slices.SortFunc(ranges, func(a, b *store.RangeAssignment) int {
+		return bytes.Compare(a.Range.LowInclusive, b.Range.LowInclusive)
+	})
 	return &types.GetFullNamespaceStateResponse{
 		Namespace:        namespace,
 		Executors:        toTypesHeartbeatStates(state.Executors),
@@ -181,6 +192,7 @@ func (h *handlerImpl) GetFullNamespaceState(ctx context.Context, request *types.
 		ShardAssignments: toTypesAssignedStates(state.ShardAssignments),
 		DrainedShards:    slices.Sorted(maps.Keys(state.DrainedShards)),
 		DrainedHosts:     toTypesDrainedHostsByName(state.DrainedHosts),
+		RangeAssignments: toTypesRangeAssignmentsFromSlice(ranges),
 	}, nil
 }
 
@@ -190,7 +202,8 @@ func (h *handlerImpl) GetExecutorState(ctx context.Context, request *types.GetEx
 
 	h.startWG.Wait()
 
-	if _, err := h.namespaces.Get(request.GetNamespace()); err != nil {
+	ns, err := h.namespaces.Get(request.GetNamespace())
+	if err != nil {
 		return nil, err
 	}
 
@@ -203,9 +216,13 @@ func (h *handlerImpl) GetExecutorState(ctx context.Context, request *types.GetEx
 	if err != nil {
 		return nil, &types.InternalServiceError{Message: fmt.Sprintf("failed to get executor state: %v", err)}
 	}
+	assignment := executorState.Assignment
+	if ns.Config().Type == config.NamespaceTypeRange {
+		assignment = nil
+	}
 	return &types.GetExecutorStateResponse{
 		Namespace: request.GetNamespace(),
-		Executor:  toTypesNamespaceExecutorState(request.GetExecutorID(), *executorState.Heartbeat, executorState.Assignment),
+		Executor:  toTypesNamespaceExecutorState(request.GetExecutorID(), *executorState.Heartbeat, assignment),
 	}, nil
 }
 

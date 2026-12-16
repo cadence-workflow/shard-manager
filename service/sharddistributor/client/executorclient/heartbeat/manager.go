@@ -5,6 +5,7 @@ package heartbeat
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/uber-go/tally"
@@ -37,6 +38,7 @@ type Manager struct {
 	namespace   string
 	executorID  string
 	hostName    string
+	tags        map[string]string
 	state       StateProvider
 	hostMetrics tally.Scope
 	sf          singleflight.Group
@@ -51,6 +53,7 @@ func NewManager(
 	namespace string,
 	executorID string,
 	hostName string,
+	tags map[string]string,
 	state StateProvider,
 	hostMetrics tally.Scope,
 	heartbeatInterval time.Duration,
@@ -60,6 +63,7 @@ func NewManager(
 		namespace:              namespace,
 		executorID:             executorID,
 		hostName:               hostName,
+		tags:                   maps.Clone(tags),
 		state:                  state,
 		hostMetrics:            hostMetrics,
 		activeHeartbeatTimeout: max(heartbeatInterval, minActiveHeartbeatTimeout),
@@ -129,6 +133,7 @@ func (m *Manager) sendRPC(ctx context.Context, status types.ExecutorStatus) (map
 		Status:             status,
 		ShardStatusReports: reports,
 		Metadata:           m.state.GetMetadata(),
+		Tags:               m.tags,
 	}
 	if m.hostName != "" {
 		request.HostMetadata = &types.HostMetadata{HostName: m.hostName}

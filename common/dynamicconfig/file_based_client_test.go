@@ -1,220 +1,223 @@
 package dynamicconfig
 
 import (
-	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 
 	"github.com/cadence-workflow/shard-manager/common/dynamicconfig/dynamicproperties"
 	"github.com/cadence-workflow/shard-manager/common/log"
 )
 
-type fileBasedClientSuite struct {
-	suite.Suite
-	*require.Assertions
-	client Client
-	doneCh chan struct{}
+const testConfigPath = "config/testConfig.yaml"
+
+func newTestFileBasedClient(t *testing.T, path string) Client {
+	t.Helper()
+	doneCh := make(chan struct{})
+	t.Cleanup(func() {
+		close(doneCh)
+	})
+
+	client, err := NewFileBasedClient(&FileBasedClientConfig{
+		Filepath:     path,
+		PollInterval: 5 * time.Second,
+	}, log.NewNoop(), doneCh)
+	require.NoError(t, err)
+	return client
 }
 
-func TestFileBasedClientSuite(t *testing.T) {
-	s := new(fileBasedClientSuite)
-	suite.Run(t, s)
+func TestFileBasedClientGetValue(t *testing.T) {
+	client := newTestFileBasedClient(t, testConfigPath)
+
+	t.Run("existing key returns configured default", func(t *testing.T) {
+		v, err := client.GetValue(dynamicproperties.TestGetBoolPropertyKey)
+		require.NoError(t, err)
+		assert.Equal(t, false, v)
+	})
+
+	t.Run("non-existent key returns error and key default", func(t *testing.T) {
+		v, err := client.GetValue(dynamicproperties.ShardDistributorLoadBalancingMode)
+		require.Error(t, err)
+		assert.Equal(t, dynamicproperties.ShardDistributorLoadBalancingMode.DefaultString(), v)
+	})
 }
 
-func (s *fileBasedClientSuite) SetupSuite() {
-	var err error
-	s.doneCh = make(chan struct{})
-	s.client, err = NewFileBasedClient(&FileBasedClientConfig{
-		Filepath:     "config/testConfig.yaml",
-		PollInterval: time.Second * 5,
-	}, log.NewNoop(), s.doneCh)
-	s.Require().NoError(err)
-}
+func TestFileBasedClientGetValueWithFilters(t *testing.T) {
+	client := newTestFileBasedClient(t, testConfigPath)
 
-func (s *fileBasedClientSuite) TearDownSuite() {
-	close(s.doneCh)
-}
-
-func (s *fileBasedClientSuite) SetupTest() {
-	s.Assertions = require.New(s.T())
-}
-
-func (s *fileBasedClientSuite) TestGetValue() {
-	v, err := s.client.GetValue(dynamicproperties.TestGetBoolPropertyKey)
-	s.NoError(err)
-	s.Equal(false, v)
-}
-
-func (s *fileBasedClientSuite) TestGetValue_NonExistKey() {
-	v, err := s.client.GetValue(dynamicproperties.ShardDistributorLoadBalancingMode)
-	s.Error(err)
-	s.Equal(dynamicproperties.ShardDistributorLoadBalancingMode.DefaultString(), v)
-}
-
-func (s *fileBasedClientSuite) TestGetValueWithFilters() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "global-samples-domain",
-	}
-	v, err := s.client.GetValueWithFilters(dynamicproperties.TestGetBoolPropertyKey, filters)
-	s.NoError(err)
-	s.Equal(true, v)
-
-	filters = map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "non-exist-domain",
-	}
-	v, err = s.client.GetValueWithFilters(dynamicproperties.TestGetBoolPropertyKey, filters)
-	s.NoError(err)
-	s.Equal(false, v)
-
-	filters = map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName:   "samples-domain",
-		dynamicproperties.TaskListName: "non-exist-tasklist",
-	}
-	v, err = s.client.GetValueWithFilters(dynamicproperties.TestGetBoolPropertyKey, filters)
-	s.NoError(err)
-	s.Equal(true, v)
-}
-
-func (s *fileBasedClientSuite) TestGetValueWithFilters_UnknownFilter() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName:    "global-samples-domain1",
-		dynamicproperties.UnknownFilter: "unknown-filter1",
-	}
-	v, err := s.client.GetValueWithFilters(dynamicproperties.TestGetBoolPropertyKey, filters)
-	s.NoError(err)
-	s.Equal(false, v)
-}
-
-func (s *fileBasedClientSuite) TestGetIntValue() {
-	v, err := s.client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, nil)
-	s.NoError(err)
-	s.Equal(1000, v)
-}
-
-func (s *fileBasedClientSuite) TestGetIntValue_FilterNotMatch() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "samples-domain",
-	}
-	v, err := s.client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, filters)
-	s.NoError(err)
-	s.Equal(1000, v)
-}
-
-func (s *fileBasedClientSuite) TestGetIntValue_WrongType() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "global-samples-domain",
-	}
-	v, err := s.client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, filters)
-	s.Error(err)
-	s.Equal(dynamicproperties.TestGetIntPropertyKey.DefaultInt(), v)
-}
-
-func (s *fileBasedClientSuite) TestGetFloatValue() {
-	v, err := s.client.GetFloatValue(dynamicproperties.TestGetFloat64PropertyKey, nil)
-	s.NoError(err)
-	s.Equal(12.0, v)
-}
-
-func (s *fileBasedClientSuite) TestGetFloatValue_WrongType() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "samples-domain",
-	}
-	v, err := s.client.GetFloatValue(dynamicproperties.TestGetFloat64PropertyKey, filters)
-	s.Error(err)
-	s.Equal(dynamicproperties.TestGetFloat64PropertyKey.DefaultFloat(), v)
-}
-
-func (s *fileBasedClientSuite) TestGetBoolValue() {
-	v, err := s.client.GetBoolValue(dynamicproperties.TestGetBoolPropertyKey, nil)
-	s.NoError(err)
-	s.Equal(false, v)
-}
-
-func (s *fileBasedClientSuite) TestGetStringValue() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.TaskListName: "random tasklist",
-	}
-	v, err := s.client.GetStringValue(dynamicproperties.TestGetStringPropertyKey, filters)
-	s.NoError(err)
-	s.Equal("constrained-string", v)
-}
-
-func (s *fileBasedClientSuite) TestGetMapValue() {
-	v, err := s.client.GetMapValue(dynamicproperties.TestGetMapPropertyKey, nil)
-	s.NoError(err)
-	expectedVal := map[string]interface{}{
-		"key1": "1",
-		"key2": 1,
-		"key3": []interface{}{
-			false,
-			map[string]interface{}{
-				"key4": true,
-				"key5": 2.1,
+	tests := []struct {
+		name    string
+		filters map[dynamicproperties.Filter]interface{}
+		want    bool
+	}{
+		{
+			name: "matches domain constraint",
+			filters: map[dynamicproperties.Filter]interface{}{
+				dynamicproperties.DomainName: "global-samples-domain",
 			},
+			want: true,
+		},
+		{
+			name: "unmatched domain falls back to unconstrained value",
+			filters: map[dynamicproperties.Filter]interface{}{
+				dynamicproperties.DomainName: "non-exist-domain",
+			},
+			want: false,
+		},
+		{
+			name: "matches subset constraint when extra filter is present",
+			filters: map[dynamicproperties.Filter]interface{}{
+				dynamicproperties.DomainName:   "samples-domain",
+				dynamicproperties.TaskListName: "non-exist-tasklist",
+			},
+			want: true,
+		},
+		{
+			name: "unknown filter falls back to unconstrained value",
+			filters: map[dynamicproperties.Filter]interface{}{
+				dynamicproperties.DomainName:    "global-samples-domain1",
+				dynamicproperties.UnknownFilter: "unknown-filter1",
+			},
+			want: false,
 		},
 	}
-	s.Equal(expectedVal, v)
-}
 
-func (s *fileBasedClientSuite) TestGetDurationValue() {
-	v, err := s.client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, nil)
-	s.NoError(err)
-	s.Equal(time.Minute, v)
-}
-
-func (s *fileBasedClientSuite) TestGetDurationValue_NotStringRepresentation() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName: "samples-domain",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := client.GetValueWithFilters(dynamicproperties.TestGetBoolPropertyKey, tt.filters)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, v)
+		})
 	}
-	v, err := s.client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, filters)
-	s.Error(err)
-	s.Equal(dynamicproperties.TestGetDurationPropertyKey.DefaultDuration(), v)
 }
 
-func (s *fileBasedClientSuite) TestGetDurationValue_ParseFailed() {
-	filters := map[dynamicproperties.Filter]interface{}{
-		dynamicproperties.DomainName:   "samples-domain",
-		dynamicproperties.TaskListName: "longIdleTimeTasklist",
-	}
-	v, err := s.client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, filters)
-	s.Error(err)
-	s.Equal(dynamicproperties.TestGetDurationPropertyKey.DefaultDuration(), v)
+func TestFileBasedClientTypedGetters(t *testing.T) {
+	client := newTestFileBasedClient(t, testConfigPath)
+
+	t.Run("GetIntValue", func(t *testing.T) {
+		v, err := client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1000, v)
+
+		v, err = client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.DomainName: "samples-domain",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1000, v)
+
+		v, err = client.GetIntValue(dynamicproperties.TestGetIntPropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.DomainName: "global-samples-domain",
+		})
+		require.Error(t, err)
+		assert.Equal(t, dynamicproperties.TestGetIntPropertyKey.DefaultInt(), v)
+	})
+
+	t.Run("GetFloatValue", func(t *testing.T) {
+		v, err := client.GetFloatValue(dynamicproperties.TestGetFloat64PropertyKey, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 12.0, v)
+
+		v, err = client.GetFloatValue(dynamicproperties.TestGetFloat64PropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.DomainName: "samples-domain",
+		})
+		require.Error(t, err)
+		assert.Equal(t, dynamicproperties.TestGetFloat64PropertyKey.DefaultFloat(), v)
+	})
+
+	t.Run("GetBoolValue", func(t *testing.T) {
+		v, err := client.GetBoolValue(dynamicproperties.TestGetBoolPropertyKey, nil)
+		require.NoError(t, err)
+		assert.False(t, v)
+	})
+
+	t.Run("GetStringValue", func(t *testing.T) {
+		v, err := client.GetStringValue(dynamicproperties.TestGetStringPropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.TaskListName: "random tasklist",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "constrained-string", v)
+	})
+
+	t.Run("GetMapValue", func(t *testing.T) {
+		v, err := client.GetMapValue(dynamicproperties.TestGetMapPropertyKey, nil)
+		require.NoError(t, err)
+		expectedVal := map[string]interface{}{
+			"key1": "1",
+			"key2": 1,
+			"key3": []interface{}{
+				false,
+				map[string]interface{}{
+					"key4": true,
+					"key5": 2.1,
+				},
+			},
+		}
+		assert.Equal(t, expectedVal, v)
+	})
+
+	t.Run("GetDurationValue", func(t *testing.T) {
+		v, err := client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, nil)
+		require.NoError(t, err)
+		assert.Equal(t, time.Minute, v)
+
+		v, err = client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.DomainName: "samples-domain",
+		})
+		require.Error(t, err)
+		assert.Equal(t, dynamicproperties.TestGetDurationPropertyKey.DefaultDuration(), v)
+
+		v, err = client.GetDurationValue(dynamicproperties.TestGetDurationPropertyKey, map[dynamicproperties.Filter]interface{}{
+			dynamicproperties.DomainName:   "samples-domain",
+			dynamicproperties.TaskListName: "longIdleTimeTasklist",
+		})
+		require.Error(t, err)
+		assert.Equal(t, dynamicproperties.TestGetDurationPropertyKey.DefaultDuration(), v)
+	})
 }
 
-func (s *fileBasedClientSuite) TestValidateConfig_ConfigNotExist() {
-	_, err := NewFileBasedClient(nil, nil, nil)
-	s.Error(err)
+func TestFileBasedClientValidateConfig(t *testing.T) {
+	t.Run("nil config returns error", func(t *testing.T) {
+		_, err := NewFileBasedClient(nil, nil, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("non-existent file returns error", func(t *testing.T) {
+		_, err := NewFileBasedClient(&FileBasedClientConfig{
+			Filepath:     "file/not/exist.yaml",
+			PollInterval: 10 * time.Second,
+		}, nil, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("short poll interval falls back to minimum", func(t *testing.T) {
+		doneCh := make(chan struct{})
+		t.Cleanup(func() {
+			close(doneCh)
+		})
+
+		cfg := &FileBasedClientConfig{
+			Filepath:     testConfigPath,
+			PollInterval: time.Second,
+		}
+		_, err := NewFileBasedClient(cfg, log.NewNoop(), doneCh)
+		require.NoError(t, err)
+		assert.Equal(t, minPollInterval, cfg.PollInterval)
+	})
 }
 
-func (s *fileBasedClientSuite) TestValidateConfig_FileNotExist() {
-	_, err := NewFileBasedClient(&FileBasedClientConfig{
-		Filepath:     "file/not/exist.yaml",
-		PollInterval: time.Second * 10,
-	}, nil, nil)
-	s.Error(err)
-}
-
-func (s *fileBasedClientSuite) TestValidateConfig_ShortPollInterval() {
-	cfg := &FileBasedClientConfig{
-		Filepath:     "config/testConfig.yaml",
-		PollInterval: time.Second,
-	}
-	_, err := NewFileBasedClient(cfg, log.NewNoop(), nil)
-	s.NoError(err)
-	s.Equal(minPollInterval, cfg.PollInterval, "fallback to default poll interval")
-
-}
-
-func (s *fileBasedClientSuite) TestMatch() {
-	testCases := []struct {
+func TestMatch(t *testing.T) {
+	tests := []struct {
+		name    string
 		v       *constrainedValue
 		filters map[dynamicproperties.Filter]interface{}
 		matched bool
 	}{
 		{
+			name: "empty constraints match any filters",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{},
 			},
@@ -224,6 +227,7 @@ func (s *fileBasedClientSuite) TestMatch() {
 			matched: true,
 		},
 		{
+			name: "more constraints than filters cannot match",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{"some key": "some value"},
 			},
@@ -231,6 +235,7 @@ func (s *fileBasedClientSuite) TestMatch() {
 			matched: false,
 		},
 		{
+			name: "mismatched domain value does not match",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{"domainName": "samples-domain"},
 			},
@@ -240,6 +245,7 @@ func (s *fileBasedClientSuite) TestMatch() {
 			matched: false,
 		},
 		{
+			name: "all constraint keys and values match",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{
 					"domainName":   "samples-domain",
@@ -253,6 +259,7 @@ func (s *fileBasedClientSuite) TestMatch() {
 			matched: true,
 		},
 		{
+			name: "unknown constraint key does not match",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{
 					"domainName":        "samples-domain",
@@ -266,6 +273,7 @@ func (s *fileBasedClientSuite) TestMatch() {
 			matched: false,
 		},
 		{
+			name: "missing required filter key does not match",
 			v: &constrainedValue{
 				Constraints: map[string]interface{}{
 					"domainName": "samples-domain",
@@ -278,55 +286,36 @@ func (s *fileBasedClientSuite) TestMatch() {
 		},
 	}
 
-	for index, tc := range testCases {
-		matched := match(tc.v, tc.filters)
-		s.Equal(tc.matched, matched, fmt.Sprintf("Test case %v failved", index))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.matched, match(tt.v, tt.filters))
+		})
 	}
 }
 
-func (s *fileBasedClientSuite) TestUpdateConfig() {
-	client := s.client.(*fileBasedClient)
+func TestFileBasedClientUpdateValue(t *testing.T) {
+	srcContent, err := os.ReadFile(testConfigPath)
+	require.NoError(t, err)
+
+	tmpPath := filepath.Join(t.TempDir(), "testConfig.yaml")
+	require.NoError(t, os.WriteFile(tmpPath, srcContent, 0o644))
+
+	client := newTestFileBasedClient(t, tmpPath)
 	key := dynamicproperties.TestGetMapPropertyKey
 
-	// pre-check existing config
 	current, err := client.GetMapValue(key, nil)
-	s.NoError(err)
-	currentValue, ok := current["key1"]
-	s.True(ok)
-	s.Equal("1", currentValue)
-	_, ok = current["updated"]
-	s.False(ok)
+	require.NoError(t, err)
+	assert.Equal(t, "1", current["key1"])
+	_, hasUpdated := current["updated"]
+	assert.False(t, hasUpdated)
 
-	// update config
-	v := map[string]interface{}{
+	require.NoError(t, client.UpdateValue(key, map[string]interface{}{
 		"key1":    "2",
 		"updated": true,
-	}
-	err = client.UpdateValue(key, v)
-	s.NoError(err)
+	}))
 
-	// verify update result
 	current, err = client.GetMapValue(key, nil)
-	s.NoError(err)
-	currentValue, ok = current["key1"]
-	s.True(ok)
-	s.Equal("2", currentValue)
-	updated, ok := current["updated"]
-	s.True(ok)
-	s.Equal(true, updated)
-
-	// revert test file back
-	v = map[string]interface{}{
-		"key1": "1",
-		"key2": 1,
-		"key3": []interface{}{
-			false,
-			map[string]interface{}{
-				"key4": true,
-				"key5": 2.1,
-			},
-		},
-	}
-	err = client.UpdateValue(key, v)
-	s.NoError(err)
+	require.NoError(t, err)
+	assert.Equal(t, "2", current["key1"])
+	assert.Equal(t, true, current["updated"])
 }

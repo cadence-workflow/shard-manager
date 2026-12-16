@@ -22,8 +22,7 @@ var (
 	// ErrVersionConflict is an error that is returned if during operations some precondition failed.
 	ErrVersionConflict = fmt.Errorf("version conflict")
 
-	// ErrTooManyAssignmentChanges is returned by AssignShards for a request that writes and deletes
-	// more executors than MaxAssignShardsExecutors allows.
+	// ErrTooManyAssignmentChanges is returned for a write that exceeds MaxAssignShardsExecutors.
 	ErrTooManyAssignmentChanges = fmt.Errorf("too many assignment changes")
 
 	// ErrExecutorNotRunning is an error that is returned when shard is attempted to be assigned to a not running executor.

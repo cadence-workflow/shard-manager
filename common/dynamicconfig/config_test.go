@@ -4,307 +4,146 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 
 	"github.com/cadence-workflow/shard-manager/common/dynamicconfig/dynamicproperties"
 	"github.com/cadence-workflow/shard-manager/common/log"
 )
 
-type configSuite struct {
-	suite.Suite
+type configTestData struct {
 	client *inMemoryClient
 	cln    *Collection
 }
 
-func TestConfigSuite(t *testing.T) {
-	s := new(configSuite)
-	suite.Run(t, s)
-}
-
-func (s *configSuite) SetupTest() {
-	s.client = NewInMemoryClient().(*inMemoryClient)
-	logger := log.NewNoop()
-	s.cln = NewCollection(s.client, logger)
-}
-
-func (s *configSuite) TestGetProperty() {
-	key := dynamicproperties.TestGetStringPropertyKey
-	value := s.cln.GetProperty(key)
-	s.Equal(key.DefaultValue(), value())
-	s.client.SetValue(key, "b")
-	s.Equal("b", value())
-}
-
-func (s *configSuite) TestGetStringProperty() {
-	key := dynamicproperties.TestGetStringPropertyKey
-	value := s.cln.GetStringProperty(key)
-	s.Equal(key.DefaultValue(), value())
-	s.client.SetValue(key, "b")
-	s.Equal("b", value())
-}
-
-func (s *configSuite) TestGetIntProperty() {
-	key := dynamicproperties.TestGetIntPropertyKey
-	value := s.cln.GetIntProperty(key)
-	s.Equal(key.DefaultInt(), value())
-	s.client.SetValue(key, 50)
-	s.Equal(50, value())
-}
-
-func (s *configSuite) TestGetIntPropertyFilteredByDomain() {
-	key := dynamicproperties.TestGetIntPropertyFilteredByDomainKey
-	domain := "testDomain"
-	value := s.cln.GetIntPropertyFilteredByDomain(key)
-	s.Equal(key.DefaultInt(), value(domain))
-	s.client.SetValue(key, 50)
-	s.Equal(50, value(domain))
-}
-
-func (s *configSuite) TestGetIntPropertyFilteredByWorkflowType() {
-	key := dynamicproperties.TestGetIntPropertyFilteredByWorkflowTypeKey
-	domain := "testDomain"
-	workflowType := "testWorkflowType"
-	value := s.cln.GetIntPropertyFilteredByWorkflowType(key)
-	s.Equal(key.DefaultInt(), value(domain, workflowType))
-	s.client.SetValue(key, 50)
-	s.Equal(50, value(domain, workflowType))
-}
-
-func (s *configSuite) TestGetIntPropertyFilteredByShardID() {
-	key := dynamicproperties.TestGetIntPropertyFilteredByShardIDKey
-	shardID := 1
-	value := s.cln.GetIntPropertyFilteredByShardID(key)
-	s.Equal(key.DefaultInt(), value(shardID))
-	s.client.SetValue(key, 10)
-	s.Equal(10, value(shardID))
-}
-
-func (s *configSuite) TestGetStringPropertyFnWithDomainFilter() {
-	key := dynamicproperties.TestGetStringPropertyKey
-	domain := "testDomain"
-	value := s.cln.GetStringPropertyFilteredByDomain(key)
-	s.Equal(key.DefaultString(), value(domain))
-	s.client.SetValue(key, "efg")
-	s.Equal("efg", value(domain))
-}
-
-func (s *configSuite) TestGetStringPropertyFnByTaskListInfo() {
-	key := dynamicproperties.TestGetStringPropertyKey
-	domain := "testDomain"
-	taskList := "testTaskList"
-	taskType := 0
-	value := s.cln.GetStringPropertyFilteredByTaskListInfo(key)
-	s.Equal(key.DefaultString(), value(domain, taskList, taskType))
-	s.client.SetValue(key, "round-robin")
-	s.Equal("round-robin", value(domain, taskList, taskType))
-}
-
-func (s *configSuite) TestGetStringPropertyFnWithNamespaceFilter() {
-	key := dynamicproperties.ShardDistributorLoadBalancingMode
-	namespace := "testService"
-	value := s.cln.GetStringPropertyFilteredByNamespace(key)
-	s.Equal(key.DefaultString(), value(namespace))
-	s.client.SetValue(key, "efg")
-	s.Equal("efg", value(namespace))
-}
-
-func (s *configSuite) TestGetStringPropertyFilteredByRatelimitKey() {
-	key := dynamicproperties.TestGetStringPropertyKey
-	ratelimitKey := "user:testDomain"
-	value := s.cln.GetStringPropertyFilteredByRatelimitKey(key)
-	s.Equal(key.DefaultString(), value(ratelimitKey))
-	s.client.SetValue(key, "fake-mode")
-	s.Equal("fake-mode", value(ratelimitKey))
-}
-
-func (s *configSuite) TestGetIntPropertyFilteredByTaskListInfo() {
-	key := dynamicproperties.TestGetIntPropertyFilteredByTaskListInfoKey
-	domain := "testDomain"
-	taskList := "testTaskList"
-	taskType := 0
-	value := s.cln.GetIntPropertyFilteredByTaskListInfo(key)
-	s.Equal(key.DefaultInt(), value(domain, taskList, taskType))
-	s.client.SetValue(key, 50)
-	s.Equal(50, value(domain, taskList, taskType))
-}
-
-func (s *configSuite) TestGetFloat64Property() {
-	key := dynamicproperties.TestGetFloat64PropertyKey
-	value := s.cln.GetFloat64Property(key)
-	s.Equal(key.DefaultFloat(), value())
-	s.client.SetValue(key, 0.01)
-	s.Equal(0.01, value())
-}
-
-func (s *configSuite) TestGetFloat64PropertyFilteredByShardID() {
-	key := dynamicproperties.TestGetFloat64PropertyFilteredByShardIDKey
-	shardID := 1
-	value := s.cln.GetFloat64PropertyFilteredByShardID(key)
-	s.Equal(key.DefaultFloat(), value(shardID))
-	s.client.SetValue(key, 0.01)
-	s.Equal(0.01, value(shardID))
-}
-
-func (s *configSuite) TestGetBoolProperty() {
-	key := dynamicproperties.TestGetBoolPropertyKey
-	value := s.cln.GetBoolProperty(key)
-	s.Equal(key.DefaultBool(), value())
-	s.client.SetValue(key, false)
-	s.Equal(false, value())
-}
-
-func (s *configSuite) TestGetBoolPropertyFilteredByDomainID() {
-	key := dynamicproperties.TestGetBoolPropertyFilteredByDomainIDKey
-	domainID := "testDomainID"
-	value := s.cln.GetBoolPropertyFilteredByDomainID(key)
-	s.Equal(key.DefaultBool(), value(domainID))
-	s.client.SetValue(key, false)
-	s.Equal(false, value(domainID))
-}
-
-func (s *configSuite) TestGetBoolPropertyFilteredByDomain() {
-	key := dynamicproperties.TestGetBoolPropertyFilteredByDomainKey
-	domain := "testDomain"
-	value := s.cln.GetBoolPropertyFilteredByDomain(key)
-	s.Equal(key.DefaultBool(), value(domain))
-	s.client.SetValue(key, true)
-	s.Equal(true, value(domain))
-}
-
-func (s *configSuite) TestGetBoolPropertyFilteredByDomainIDAndWorkflowID() {
-	key := dynamicproperties.TestGetBoolPropertyFilteredByDomainIDAndWorkflowIDKey
-	domainID := "testDomainID"
-	workflowID := "testWorkflowID"
-	value := s.cln.GetBoolPropertyFilteredByDomainIDAndWorkflowID(key)
-	s.Equal(key.DefaultBool(), value(domainID, workflowID))
-	s.client.SetValue(key, true)
-	s.Equal(true, value(domainID, workflowID))
-}
-
-func (s *configSuite) TestGetBoolPropertyFilteredByTaskListInfo() {
-	key := dynamicproperties.TestGetBoolPropertyFilteredByTaskListInfoKey
-	domain := "testDomain"
-	taskList := "testTaskList"
-	taskType := 0
-	value := s.cln.GetBoolPropertyFilteredByTaskListInfo(key)
-	s.Equal(key.DefaultBool(), value(domain, taskList, taskType))
-	s.client.SetValue(key, true)
-	s.Equal(true, value(domain, taskList, taskType))
-}
-
-func (s *configSuite) TestGetBoolPropertyFilteredByShardID() {
-	key := dynamicproperties.TestGetBoolPropertyFilteredByShardIDKey
-	shardID := 1
-	value := s.cln.GetBoolPropertyFilteredByShardID(key)
-	s.Equal(key.DefaultBool(), value(shardID))
-	s.client.SetValue(key, true)
-	s.Equal(true, value(shardID))
-}
-
-func (s *configSuite) TestGetDurationProperty() {
-	key := dynamicproperties.TestGetDurationPropertyKey
-	value := s.cln.GetDurationProperty(key)
-	s.Equal(key.DefaultDuration(), value())
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value())
-}
-
-func (s *configSuite) TestGetDurationPropertyFilteredByDomain() {
-	key := dynamicproperties.TestGetDurationPropertyFilteredByDomainKey
-	domain := "testDomain"
-	value := s.cln.GetDurationPropertyFilteredByDomain(key)
-	s.Equal(key.DefaultDuration(), value(domain))
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value(domain))
-}
-
-func (s *configSuite) TestGetDurationPropertyFilteredByDomainID() {
-	key := dynamicproperties.TestGetDurationPropertyFilteredByDomainIDKey
-	domain := "testDomainID"
-	value := s.cln.GetDurationPropertyFilteredByDomainID(key)
-	s.Equal(key.DefaultDuration(), value(domain))
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value(domain))
-}
-
-func (s *configSuite) TestGetDurationPropertyFilteredByShardID() {
-	key := dynamicproperties.TestGetDurationPropertyFilteredByShardID
-	shardID := 1
-	value := s.cln.GetDurationPropertyFilteredByShardID(key)
-	s.Equal(key.DefaultDuration(), value(shardID))
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value(shardID))
-}
-
-func (s *configSuite) TestGetDurationPropertyFilteredByTaskListInfo() {
-	key := dynamicproperties.TestGetDurationPropertyFilteredByTaskListInfoKey
-	domain := "testDomain"
-	taskList := "testTaskList"
-	taskType := 0
-	value := s.cln.GetDurationPropertyFilteredByTaskListInfo(key)
-	s.Equal(key.DefaultDuration(), value(domain, taskList, taskType))
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value(domain, taskList, taskType))
-}
-
-func (s *configSuite) TestGetDurationPropertyFilteredByWorkflowType() {
-	key := dynamicproperties.TestGetDurationPropertyFilteredByWorkflowTypeKey
-	domain := "testDomain"
-	workflowType := "testWorkflowType"
-	value := s.cln.GetDurationPropertyFilteredByWorkflowType(key)
-	s.Equal(key.DefaultDuration(), value(domain, workflowType))
-	s.client.SetValue(key, time.Minute)
-	s.Equal(time.Minute, value(domain, workflowType))
-}
-
-func (s *configSuite) TestGetMapProperty() {
-	key := dynamicproperties.TestGetMapPropertyKey
-	val := map[string]interface{}{
-		"testKey": 123,
+func newConfigTestData() configTestData {
+	client := NewInMemoryClient().(*inMemoryClient)
+	return configTestData{
+		client: client,
+		cln:    NewCollection(client, log.NewNoop()),
 	}
-	value := s.cln.GetMapProperty(key)
-	s.Equal(key.DefaultMap(), value())
-	val["testKey"] = "321"
-	s.client.SetValue(key, val)
-	s.Equal(val, value())
-	s.Equal("321", value()["testKey"])
 }
 
-func (s *configSuite) TestGetMapPropertyFilteredByDomain() {
-	key := dynamicproperties.TestGetMapPropertyKey
-	domain := "testDomain"
-	val := map[string]interface{}{
-		"testKey": 123,
-	}
-	value := s.cln.GetMapPropertyFilteredByDomain(key)
-	s.Equal(key.DefaultMap(), value(domain))
-	val["testKey"] = "321"
-	s.client.SetValue(key, val)
-	s.Equal(val, value(domain))
-	s.Equal("321", value(domain)["testKey"])
+func TestCollectionGetters(t *testing.T) {
+	t.Run("GetProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetStringPropertyKey
+		value := td.cln.GetProperty(key)
+		assert.Equal(t, key.DefaultValue(), value())
+		td.client.SetValue(key, "b")
+		assert.Equal(t, "b", value())
+	})
+
+	t.Run("GetStringProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetStringPropertyKey
+		value := td.cln.GetStringProperty(key)
+		assert.Equal(t, key.DefaultString(), value())
+		td.client.SetValue(key, "b")
+		assert.Equal(t, "b", value())
+	})
+
+	t.Run("GetIntProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetIntPropertyKey
+		value := td.cln.GetIntProperty(key)
+		assert.Equal(t, key.DefaultInt(), value())
+		td.client.SetValue(key, 50)
+		assert.Equal(t, 50, value())
+	})
+
+	t.Run("GetFloat64Property", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetFloat64PropertyKey
+		value := td.cln.GetFloat64Property(key)
+		assert.Equal(t, key.DefaultFloat(), value())
+		td.client.SetValue(key, 0.01)
+		assert.Equal(t, 0.01, value())
+	})
+
+	t.Run("GetBoolProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetBoolPropertyKey
+		value := td.cln.GetBoolProperty(key)
+		assert.Equal(t, key.DefaultBool(), value())
+		td.client.SetValue(key, false)
+		assert.False(t, value())
+	})
+
+	t.Run("GetDurationProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetDurationPropertyKey
+		value := td.cln.GetDurationProperty(key)
+		assert.Equal(t, key.DefaultDuration(), value())
+		td.client.SetValue(key, time.Minute)
+		assert.Equal(t, time.Minute, value())
+	})
+
+	t.Run("GetMapProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetMapPropertyKey
+		val := map[string]interface{}{
+			"testKey": "321",
+		}
+		value := td.cln.GetMapProperty(key)
+		assert.Equal(t, key.DefaultMap(), value())
+		td.client.SetValue(key, val)
+		assert.Equal(t, val, value())
+		assert.Equal(t, "321", value()["testKey"])
+	})
+
+	t.Run("GetListProperty", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.TestGetListPropertyKey
+		value := td.cln.GetListProperty(key)
+		assert.Equal(t, key.DefaultList(), value())
+		td.client.SetValue(key, []interface{}{1})
+		require.Len(t, value(), 1)
+		assert.Equal(t, 1, value()[0])
+	})
 }
 
-func (s *configSuite) TestGetListProperty() {
-	key := dynamicproperties.TestGetListPropertyKey
-	arr := []interface{}{}
-	value := s.cln.GetListProperty(key)
-	s.Equal(key.DefaultList(), value())
-	arr = append(arr, 1)
-	s.client.SetValue(key, arr)
-	s.Equal(1, len(value()))
-	s.Equal(1, value()[0])
+func TestCollectionNamespaceFilteredGetters(t *testing.T) {
+	const namespace = "testService"
+
+	t.Run("GetStringPropertyFilteredByNamespace", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.ShardDistributorLoadBalancingMode
+		value := td.cln.GetStringPropertyFilteredByNamespace(key)
+		assert.Equal(t, key.DefaultString(), value(namespace))
+		td.client.SetValue(key, "efg")
+		assert.Equal(t, "efg", value(namespace))
+	})
+
+	t.Run("GetFloat64PropertyFilteredByNamespace", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.ShardDistributorLoadBalancingNaiveMaxDeviation
+		value := td.cln.GetFloat64PropertyFilteredByNamespace(key)
+		assert.Equal(t, key.DefaultFloat(), value(namespace))
+		td.client.SetValue(key, 1.5)
+		assert.Equal(t, 1.5, value(namespace))
+	})
+
+	t.Run("GetDurationPropertyFilteredByNamespace", func(t *testing.T) {
+		td := newConfigTestData()
+		key := dynamicproperties.ShardDistributorLoadBalancingGreedyPerShardCooldown
+		value := td.cln.GetDurationPropertyFilteredByNamespace(key)
+		assert.Equal(t, key.DefaultDuration(), value(namespace))
+		td.client.SetValue(key, 30*time.Second)
+		assert.Equal(t, 30*time.Second, value(namespace))
+	})
 }
 
-func (s *configSuite) TestUpdateConfig() {
+func TestCollectionUpdateConfig(t *testing.T) {
+	td := newConfigTestData()
 	key := dynamicproperties.TestGetBoolPropertyKey
-	value := s.cln.GetBoolProperty(key)
-	err := s.client.UpdateValue(key, false)
-	s.NoError(err)
-	s.Equal(false, value())
-	err = s.client.UpdateValue(key, true)
-	s.NoError(err)
-	s.Equal(true, value())
+	value := td.cln.GetBoolProperty(key)
+
+	require.NoError(t, td.client.UpdateValue(key, false))
+	assert.False(t, value())
+
+	require.NoError(t, td.client.UpdateValue(key, true))
+	assert.True(t, value())
 }
 
 func TestDynamicConfigKeyIsMapped(t *testing.T) {

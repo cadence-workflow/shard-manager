@@ -13,6 +13,10 @@ type Step struct {
 	ExecutorsToDelete []string
 }
 
+func (s Step) changesNothing() bool {
+	return len(s.ExecutorsToWrite) == 0 && len(s.ExecutorsToDelete) == 0
+}
+
 // shardChange moves one shard from its current owner to its planned owner. from is empty when the shard has
 // no owner, and to is empty when no executor should own it anymore.
 type shardChange struct {
@@ -89,8 +93,7 @@ func Steps(
 	var steps []Step
 	for {
 		step := nextStep(currentDistribution, plannedDistribution, remainingExecutorsToDelete, maxChangedExecutors)
-		stepChangesNothing := len(step.ExecutorsToWrite) == 0 && len(step.ExecutorsToDelete) == 0
-		if stepChangesNothing {
+		if step.changesNothing() {
 			return steps
 		}
 		steps = append(steps, step)

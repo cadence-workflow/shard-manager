@@ -655,8 +655,7 @@ func (v *ExecutorHeartbeatResponse) GetMigrationMode() (o MigrationMode) {
 type ShardAssignment struct {
 	// Status indicates the current assignment status of the shard.
 	Status AssignmentStatus `json:"status"`
-	// Epoch increases whenever the shard changes owner. It is the store revision
-	// of the write that gave the shard to its current owner.
+	// Epoch increases whenever the shard changes owner.
 	Epoch int64 `json:"epoch,omitempty"`
 }
 

@@ -355,13 +355,11 @@ func (m *AssignedStateValue) GetLastUpdatedUnixMillis() int64 {
 }
 
 type AssignedShard struct {
-	Status AssignmentStatus `protobuf:"varint,1,opt,name=status,proto3,enum=uber.cadence.sharddistributor.store.v1.AssignmentStatus" json:"status,omitempty"`
-	// Zero means the shard was given to its owner by the write that stored this value,
-	// so its epoch is the mod revision of the key.
-	Epoch                int64    `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	XXX_NoUnkeyedLiteral struct{} `json:"-"`
-	XXX_unrecognized     []byte   `json:"-"`
-	XXX_sizecache        int32    `json:"-"`
+	Status               AssignmentStatus `protobuf:"varint,1,opt,name=status,proto3,enum=uber.cadence.sharddistributor.store.v1.AssignmentStatus" json:"status,omitempty"`
+	Epoch                int64            `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	XXX_NoUnkeyedLiteral struct{}         `json:"-"`
+	XXX_unrecognized     []byte           `json:"-"`
+	XXX_sizecache        int32            `json:"-"`
 }
 
 func (m *AssignedShard) Reset()         { *m = AssignedShard{} }

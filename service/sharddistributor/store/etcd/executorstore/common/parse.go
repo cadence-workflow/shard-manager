@@ -131,6 +131,7 @@ func ParseExecutorAssignmentKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyV
 }
 
 // decodeAssignedStateKV decodes an assigned state and sets the values that come from the etcd key.
+// A shard's epoch is the etcd revision of the write that gave the shard to its current owner.
 // A shard stored without an epoch was given to this executor by the write that stored the value,
 // so its epoch is the key's mod revision.
 func decodeAssignedStateKV(kv *mvccpb.KeyValue) (*store.AssignedState, error) {

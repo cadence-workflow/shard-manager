@@ -87,7 +87,6 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 		return nil, &types.InternalServiceError{Message: fmt.Sprintf("failed to record heartbeat: %v", err)}
 	}
 
-	// A range namespace's stored shard assignments can only be left over from a fixed one.
 	if ns.Config().Type == config.NamespaceTypeRange {
 		return rangeHeartbeatResponse(ns.Cache().RangeCover(), request.ExecutorID)
 	}

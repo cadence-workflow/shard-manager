@@ -446,13 +446,15 @@ func (s *executorStoreImpl) commitIfAssignmentsUnchanged(
 	expectedAssignmentRevision int64,
 	guard store.GuardFunc,
 ) (int64, error) {
+	ops = append(ops, s.touchAssignmentVersion(namespace))
+
 	// The guard takes the transaction's only If, so the revision check and the writes go in a nested
 	// transaction.
 	assignmentVersionKey := etcdkeys.BuildAssignmentVersionKey(s.prefix, namespace)
 	assignmentsUnchanged := clientv3.Compare(clientv3.ModRevision(assignmentVersionKey), "=", expectedAssignmentRevision)
 	writeIfAssignmentsUnchanged := clientv3.OpTxn(
 		[]clientv3.Cmp{assignmentsUnchanged},
-		append(ops, s.touchAssignmentVersion(namespace)),
+		ops,
 		[]clientv3.Op{clientv3.OpGet(assignmentVersionKey)},
 	)
 	txnResp, err := s.commitTxn(ctx, []clientv3.Op{writeIfAssignmentsUnchanged}, guard)

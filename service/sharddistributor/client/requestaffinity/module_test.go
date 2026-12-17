@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"go.uber.org/yarpc"
 	"go.uber.org/yarpc/transport/grpc"
+	"go.uber.org/yarpc/transport/http"
 	"go.uber.org/zap"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -23,19 +24,42 @@ import (
 )
 
 // The service builds its YARPC config from the middleware, and provides nothing else the module needs.
-func TestExecutorModule_ProvidesMiddleware(t *testing.T) {
-	err := fx.ValidateApp(
+func TestExecutorModule_BindsMiddleware(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	grpcTransport := grpc.NewTransport()
+	shardManager := grpcTransport.NewSingleOutbound("127.0.0.1:1")
+	var m *InboundMiddleware
+	var executors []executorclient.ExecutorInfo
+
+	app := fx.New(
+		fx.NopLogger,
 		fx.Provide(
 			func() tally.Scope { return tally.NoopScope },
 			zap.NewNop,
 			func(m *InboundMiddleware) yarpc.Config {
-				return yarpc.Config{Name: "server", InboundMiddleware: yarpc.InboundMiddleware{Unary: m}}
+				return yarpc.Config{
+					Name:              "server",
+					Inbounds:          yarpc.Inbounds{grpcTransport.NewInbound(listener)},
+					Outbounds:         yarpc.Outbounds{shardManagerOutbound: {Unary: shardManager, Stream: shardManager}},
+					InboundMiddleware: yarpc.InboundMiddleware{Unary: m},
+				}
 			},
-			func(yarpc.Config) yarpc.ClientConfig { return nil },
+			yarpc.NewDispatcher,
+			func(d *yarpc.Dispatcher) yarpc.ClientConfig { return d },
 		),
-		ExecutorModule(),
+		ExecutorModule(WithAPIs("foo.v1.FooAPI")),
+		fx.Populate(&m),
+		fx.Invoke(fx.Annotate(func(e []executorclient.ExecutorInfo) { executors = e }, fx.ParamTags(`group:"shard-distributor-executors"`))),
 	)
-	assert.NoError(t, err)
+	require.NoError(t, app.Err())
+	assert.NotNil(t, m.Spectator.Spectator)
+	assert.NotNil(t, m.Executor)
+	assert.NotNil(t, m.Forwarder)
+	assert.Equal(t, []string{"foo.v1.FooAPI"}, m.APIs)
+	require.Len(t, executors, 1)
+	assert.Equal(t, "server", executors[0].GetNamespace(), "the namespace defaults to the YARPC service name")
 }
 
 func TestClientConfig_Defaults(t *testing.T) {
@@ -103,8 +127,21 @@ func TestExecutorHost_RequiresFixedNamespace(t *testing.T) {
 	assert.ErrorIs(t, h.start(context.Background()), spectatorclient.ErrNoShardNum)
 }
 
+// The shard manager being unreachable must not block deploys, so the host starts and serves requests locally.
+func TestExecutorHost_StartsWithoutShardManager(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	executor := executorclient.NewMockExecutor[*ShardProcessor](ctrl)
+	executor.EXPECT().GetMetadata().Return(map[string]string{clientcommon.GrpcAddressMetadataKey: "10.0.0.1:7953"})
+	executor.EXPECT().Start(gomock.Any())
+	executor.EXPECT().Stop()
+	h, _ := newTestExecutorHost(t, spectatorWithShards(ctrl, context.DeadlineExceeded), executor)
+
+	require.NoError(t, h.start(context.Background()))
+	assert.NoError(t, h.stop())
+}
+
 func TestExecutorHost_RequiresGRPCInbound(t *testing.T) {
-	_, err := newExecutorHost(executorHostParams{YARPCConfig: yarpc.Config{Name: "server"}})
+	_, err := newExecutorHost(executorHostParams{YARPCConfig: yarpc.Config{Name: "server", Inbounds: yarpc.Inbounds{http.NewTransport().NewInbound("127.0.0.1:0")}}})
 	assert.ErrorContains(t, err, "needs a gRPC inbound")
 }
 
@@ -112,7 +149,7 @@ func spectatorWithShards(ctrl *gomock.Controller, shardNumErr error) spectatorcl
 	spectator := spectatorclient.NewMockSpectator(ctrl)
 	spectator.EXPECT().Start(gomock.Any())
 	spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), shardNumErr)
-	spectator.EXPECT().Stop().MaxTimes(1)
+	spectator.EXPECT().Stop()
 	return spectator
 }
 

@@ -41,6 +41,9 @@ type Config struct {
 	PeerTTL           time.Duration `yaml:"peer_ttl"`           // defaults to 2m
 }
 
+// shardNumWait bounds how long startup waits for the shard manager, so its outage cannot block deploys.
+const shardNumWait = 5 * time.Second
+
 // shardManagerOutbound is the outbound in the service's YARPC config that reaches the shard manager.
 const shardManagerOutbound = "shard-manager"
 
@@ -123,6 +126,7 @@ type executorHost struct {
 	executor  executorclient.Executor[*ShardProcessor]
 	inbound   *grpc.Inbound
 	outbound  *grpc.Outbound
+	logger    *zap.Logger
 }
 
 // newExecutorHost binds the middleware during fx.New, before the dispatcher starts serving requests.
@@ -146,6 +150,7 @@ func newExecutorHost(p executorHostParams) (*executorHost, error) {
 		executor:  p.Executor,
 		inbound:   inbound,
 		outbound:  outbound,
+		logger:    p.Logger,
 	}, nil
 }
 
@@ -167,14 +172,27 @@ func grpcInbound(cfg yarpc.Config) (*grpc.Inbound, *grpc.Transport, error) {
 }
 
 // start runs after the dispatcher's start, since the spectator's client comes from the dispatcher.
-func (h *executorHost) start(ctx context.Context) error {
+func (h *executorHost) start(ctx context.Context) (err error) {
 	if err := h.spectator.Start(ctx); err != nil {
 		return err
 	}
+	// fx does not run the stop hook of a hook whose start failed.
+	defer func() {
+		if err != nil {
+			h.spectator.Stop()
+		}
+	}()
+
 	// Keys hash onto a fixed number of shards, so a namespace without a shard count cannot be routed.
-	if _, err := h.spectator.GetShardNum(ctx); err != nil {
-		return fmt.Errorf("request affinity needs a fixed namespace: %w", err)
+	waitCtx, cancel := context.WithTimeout(ctx, shardNumWait)
+	defer cancel()
+	if _, shardNumErr := h.spectator.GetShardNum(waitCtx); errors.Is(shardNumErr, spectatorclient.ErrNoShardNum) {
+		return fmt.Errorf("request affinity needs a fixed namespace: %w", shardNumErr)
+	} else if shardNumErr != nil {
+		// Requests are served here until the shard manager answers.
+		h.logger.Error("request affinity starts without the namespace's shard count", zap.Error(shardNumErr))
 	}
+
 	if err := h.publishAddress(); err != nil {
 		return err
 	}

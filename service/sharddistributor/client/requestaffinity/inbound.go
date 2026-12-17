@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/uber-go/tally"
 	"go.uber.org/yarpc/api/middleware"
@@ -18,6 +20,10 @@ import (
 
 // forwardedHeader carries how many times a request has been forwarded to its shard's owner.
 const forwardedHeader = "x-shard-manager-forwarded"
+
+// lookupTimeout bounds waiting on the spectator, which waits while it has no state, so a request is
+// served here instead of blocking.
+const lookupTimeout = 10 * time.Millisecond
 
 // maxForwards bounds how often a request is forwarded, so ownership moving meanwhile cannot make it loop.
 const maxForwards = 1
@@ -32,6 +38,9 @@ type InboundMiddleware struct {
 	Forwarder transport.UnaryOutbound
 	// APIs limits routing to the procedures of these services, like "foo.v1.FooAPI". Empty means all.
 	APIs []string
+
+	// ready is set while the spectator has state, so requests skip lookups that would wait for one.
+	ready atomic.Bool
 }
 
 var _ middleware.UnaryInbound = (*InboundMiddleware)(nil)
@@ -56,7 +65,13 @@ func (m *InboundMiddleware) route(ctx context.Context, req *transport.Request) (
 	if req.ShardKey == "" {
 		return false, metricsconstants.RouteNoShardKey
 	}
-	owner, shardID, err := m.Spectator.GetShardOwnerByKey(ctx, req.ShardKey)
+	if !m.ready.Load() {
+		return false, metricsconstants.RouteNotReady
+	}
+	// Bounded too, since the spectator can lose its state before ready is cleared.
+	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	owner, shardID, err := m.Spectator.GetShardOwnerByKey(lookupCtx, req.ShardKey)
 	if err != nil {
 		return false, metricsconstants.RouteOwnerLookupFailed
 	}

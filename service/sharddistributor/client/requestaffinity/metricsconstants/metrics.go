@@ -15,5 +15,6 @@ const (
 	RouteMalformedForward  = "malformed_forward_count" // the forwarded header holds no valid count
 	RouteOwnerLookupFailed = "owner_lookup_failed"
 	RouteNoShardKey        = "no_shard_key"
+	RouteNotReady          = "not_ready" // the spectator has no state for the namespace
 	RouteOtherAPI          = "other_api" // the procedure belongs to an API the middleware does not route
 )

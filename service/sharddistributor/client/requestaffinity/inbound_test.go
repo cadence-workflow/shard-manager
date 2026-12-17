@@ -88,7 +88,10 @@ func TestInboundMiddleware_ServesForwardedRequestHere(t *testing.T) {
 }
 
 func TestInboundMiddleware_Route(t *testing.T) {
+	foo := []string{"foo.v1.FooAPI"}
 	tests := map[string]struct {
+		apis        []string
+		procedure   string
 		shardKey    string
 		forwards    string // the forwarded header, if set
 		ownerErr    error
@@ -106,6 +109,8 @@ func TestInboundMiddleware_Route(t *testing.T) {
 		"other owner, forwarded":      {shardKey: "user-1", ownerID: "other", forwards: "1", wantRoute: metricsconstants.RouteAlreadyForwarded},
 		"other owner, bad count":      {shardKey: "user-1", ownerID: "other", forwards: "x", wantRoute: metricsconstants.RouteMalformedForward},
 		"other owner, negative count": {shardKey: "user-1", ownerID: "other", forwards: "-1", wantRoute: metricsconstants.RouteMalformedForward},
+		"listed API":                  {apis: foo, procedure: "foo.v1.FooAPI::Get", shardKey: "user-1", ownerID: "other", wantForward: true, wantRoute: metricsconstants.RouteForwarded},
+		"other API":                   {apis: foo, procedure: "bar.v1.BarAPI::Get", shardKey: "user-1", ownerID: "other", wantRoute: metricsconstants.RouteOtherAPI},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -118,9 +123,9 @@ func TestInboundMiddleware_Route(t *testing.T) {
 				Return(&spectatorclient.ShardOwner{ExecutorID: tt.ownerID}, tt.ownerErr).AnyTimes()
 			executor := executorWithID(ctrl, "self")
 			executor.EXPECT().GetShardProcess(gomock.Any(), "12").Return(p, tt.processErr).AnyTimes()
-			m := &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor}
+			m := &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor, APIs: tt.apis}
 
-			req := &transport.Request{ShardKey: tt.shardKey}
+			req := &transport.Request{Procedure: tt.procedure, ShardKey: tt.shardKey}
 			if tt.forwards != "" {
 				req.Headers = transport.NewHeaders().With(forwardedHeader, tt.forwards)
 			}

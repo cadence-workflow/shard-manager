@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/uber-go/tally"
 	"go.uber.org/yarpc/api/middleware"
@@ -28,6 +30,8 @@ type InboundMiddleware struct {
 	MetricsScope tally.Scope
 	// Forwarder sends a request to the owner of its shard, through an outbound using PeerChooser.
 	Forwarder transport.UnaryOutbound
+	// APIs limits routing to the procedures of these services, like "foo.v1.FooAPI". Empty means all.
+	APIs []string
 }
 
 var _ middleware.UnaryInbound = (*InboundMiddleware)(nil)
@@ -45,6 +49,10 @@ func (m *InboundMiddleware) Handle(ctx context.Context, req *transport.Request, 
 // under. Routing is best effort, so a request that cannot be routed is served here. The owner counts the
 // request on its shard's processor.
 func (m *InboundMiddleware) route(ctx context.Context, req *transport.Request) (forward bool, routeTag string) {
+	// Other APIs may set shard keys for their own purposes.
+	if api, _, _ := strings.Cut(req.Procedure, "::"); len(m.APIs) > 0 && !slices.Contains(m.APIs, api) {
+		return false, metricsconstants.RouteOtherAPI
+	}
 	if req.ShardKey == "" {
 		return false, metricsconstants.RouteNoShardKey
 	}

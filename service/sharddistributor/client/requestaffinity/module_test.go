@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,7 +15,6 @@ import (
 	"go.uber.org/yarpc/transport/grpc"
 	"go.uber.org/zap"
 
-	sharddistributorv1 "github.com/cadence-workflow/shard-manager/.gen/proto/sharddistributor/v1"
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/rpc"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
@@ -22,20 +22,37 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/spectatorclient"
 )
 
+// The service builds its YARPC config from the middleware, and provides nothing else the module needs.
 func TestExecutorModule_ProvidesMiddleware(t *testing.T) {
 	err := fx.ValidateApp(
 		fx.Provide(
-			func() clientcommon.Config { return clientcommon.Config{} },
 			func() tally.Scope { return tally.NoopScope },
 			zap.NewNop,
-			func() yarpc.Config { return yarpc.Config{} },
-			func() executorclient.Client { return nil },
-			func() sharddistributorv1.ShardDistributorAPIYARPCClient { return nil },
+			func(m *InboundMiddleware) yarpc.Config {
+				return yarpc.Config{Name: "server", InboundMiddleware: yarpc.InboundMiddleware{Unary: m}}
+			},
+			func(yarpc.Config) yarpc.ClientConfig { return nil },
 		),
-		ExecutorModule("namespace"),
-		fx.Invoke(func(*InboundMiddleware) {}),
+		ExecutorModule(),
 	)
 	assert.NoError(t, err)
+}
+
+func TestClientConfig_Defaults(t *testing.T) {
+	got := clientConfig(clientConfigParams{YARPCConfig: yarpc.Config{Name: "server"}})
+	assert.Equal(t, clientcommon.Config{Namespaces: []clientcommon.NamespaceConfig{{Namespace: "server", HeartBeatInterval: time.Second}}}, got)
+}
+
+func TestClientConfig_KeepsServiceValues(t *testing.T) {
+	got := clientConfig(clientConfigParams{
+		Config:      Config{Namespace: "namespace", HeartbeatInterval: 5 * time.Second, PeerTTL: time.Minute},
+		YARPCConfig: yarpc.Config{Name: "server"},
+	})
+	want := clientcommon.Config{
+		Namespaces: []clientcommon.NamespaceConfig{{Namespace: "namespace", HeartBeatInterval: 5 * time.Second}},
+		PeerTTL:    time.Minute,
+	}
+	assert.Equal(t, want, got)
 }
 
 func TestWithAPIs_AddsToTheList(t *testing.T) {
@@ -87,7 +104,7 @@ func TestExecutorHost_RequiresFixedNamespace(t *testing.T) {
 }
 
 func TestExecutorHost_RequiresGRPCInbound(t *testing.T) {
-	_, err := newExecutorHost(executorHostParams{YARPCConfig: yarpc.Config{Name: "server"}}, nil)
+	_, err := newExecutorHost(executorHostParams{YARPCConfig: yarpc.Config{Name: "server"}})
 	assert.ErrorContains(t, err, "needs a gRPC inbound")
 }
 
@@ -104,14 +121,18 @@ func newTestExecutorHost(t *testing.T, spectator spectatorclient.Spectator, exec
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	cfg := yarpc.Config{Name: "server", Inbounds: yarpc.Inbounds{grpc.NewTransport().NewInbound(listener)}}
+	m := &InboundMiddleware{}
 	h, err := newExecutorHost(executorHostParams{
+		Middleware:  m,
 		Spectator:   spectator,
 		Executor:    executor,
 		YARPCConfig: cfg,
 		Logger:      zap.NewNop(),
 		TimeSource:  clock.NewMockedTimeSource(),
-	}, nil)
+	})
 	require.NoError(t, err)
+	assert.Equal(t, &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor, Forwarder: m.Forwarder}, m)
+	assert.NotNil(t, m.Forwarder)
 
 	dispatcher := yarpc.NewDispatcher(cfg)
 	require.NoError(t, dispatcher.Start())

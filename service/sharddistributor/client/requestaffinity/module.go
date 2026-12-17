@@ -1,10 +1,12 @@
 package requestaffinity
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/uber-go/tally"
 	"go.uber.org/fx"
@@ -13,6 +15,8 @@ import (
 	"go.uber.org/yarpc/transport/grpc"
 	"go.uber.org/zap"
 
+	sharddistributorv1 "github.com/cadence-workflow/shard-manager/.gen/proto/sharddistributor/v1"
+	grpcclient "github.com/cadence-workflow/shard-manager/client/wrappers/grpc"
 	"github.com/cadence-workflow/shard-manager/common/clock"
 	"github.com/cadence-workflow/shard-manager/common/rpc"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/clientcommon"
@@ -29,30 +33,49 @@ func WithAPIs(apis ...string) Option {
 	return func(m *InboundMiddleware) { m.APIs = append(m.APIs, apis...) }
 }
 
+// Config configures ExecutorModule. Services may provide it, and zero fields take their defaults.
+type Config struct {
+	// Namespace is the fixed namespace whose shards the keys hash onto. It defaults to the YARPC service name.
+	Namespace         string        `yaml:"namespace"`
+	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"` // defaults to 1s
+	PeerTTL           time.Duration `yaml:"peer_ttl"`           // defaults to 2m
+}
+
+// shardManagerOutbound is the outbound in the service's YARPC config that reaches the shard manager.
+const shardManagerOutbound = "shard-manager"
+
 // ExecutorModule serves each request of a fixed namespace on the owner of its shard. The service adds
-// the provided *InboundMiddleware to its YARPC inbound middleware, and needs a gRPC inbound.
-// Requests are forwarded between hosts over gRPC, whichever protocol they arrived on.
-func ExecutorModule(namespace string, opts ...Option) fx.Option {
+// the provided *InboundMiddleware to its YARPC inbound middleware, and needs a gRPC inbound and a
+// shard-manager outbound. Requests are forwarded between hosts over gRPC, whichever protocol they
+// arrived on.
+func ExecutorModule(opts ...Option) fx.Option {
 	return fx.Module("shard-manager-request-affinity",
 		fx.Provide(
 			fx.Private,
 			// Provide the time source for the executor.
 			clock.NewRealTimeSource,
+			clientConfig,
+			sharddistributorv1.NewFxShardDistributorExecutorAPIYARPCClient(shardManagerOutbound),
+			sharddistributorv1.NewFxShardDistributorAPIYARPCClient(shardManagerOutbound),
+			func(c sharddistributorv1.ShardDistributorExecutorAPIYARPCClient) executorclient.Client {
+				return grpcclient.NewShardDistributorExecutorClient(c)
+			},
 			func(timeSource clock.TimeSource) executorclient.ShardProcessorFactory[*ShardProcessor] {
 				return &ShardProcessorFactory{TimeSource: timeSource}
 			},
-			func(p executorclient.Params[*ShardProcessor]) (executorclient.Executor[*ShardProcessor], error) {
-				return executorclient.NewExecutorWithNamespace(p, namespace)
-			},
-			func(p spectatorclient.Params) (spectatorclient.Spectator, error) {
-				return spectatorclient.NewSpectatorWithNamespace(p, namespace)
-			},
-			func(p executorHostParams) (*executorHost, error) {
-				return newExecutorHost(p, opts)
-			},
+			executorclient.NewExecutor[*ShardProcessor],
+			spectatorclient.NewSpectator,
+			newExecutorHost,
 		),
 		fx.Provide(
-			func(h *executorHost) *InboundMiddleware { return h.middleware },
+			// The dispatcher's config takes the middleware, so it is bound to the host after construction.
+			func(scope tally.Scope) *InboundMiddleware {
+				m := &InboundMiddleware{MetricsScope: scope}
+				for _, opt := range opts {
+					opt(m)
+				}
+				return m
+			},
 			fx.Annotate(
 				func(e executorclient.Executor[*ShardProcessor]) executorclient.ExecutorInfo { return e },
 				fx.ResultTags(`group:"shard-distributor-executors"`),
@@ -64,28 +87,46 @@ func ExecutorModule(namespace string, opts ...Option) fx.Option {
 	)
 }
 
+type clientConfigParams struct {
+	fx.In
+
+	Config      Config `optional:"true"`
+	YARPCConfig yarpc.Config
+}
+
+// clientConfig is the config of the module's executor and spectator, with defaults for zero fields.
+func clientConfig(p clientConfigParams) clientcommon.Config {
+	return clientcommon.Config{
+		Namespaces: []clientcommon.NamespaceConfig{{
+			Namespace:         cmp.Or(p.Config.Namespace, p.YARPCConfig.Name),
+			HeartBeatInterval: cmp.Or(p.Config.HeartbeatInterval, time.Second),
+		}},
+		PeerTTL: p.Config.PeerTTL,
+	}
+}
+
 type executorHostParams struct {
 	fx.In
 
-	Spectator    spectatorclient.Spectator
-	Executor     executorclient.Executor[*ShardProcessor]
-	YARPCConfig  yarpc.Config
-	Config       clientcommon.Config
-	MetricsScope tally.Scope
-	Logger       *zap.Logger
-	TimeSource   clock.TimeSource
+	Middleware  *InboundMiddleware
+	Spectator   spectatorclient.Spectator
+	Executor    executorclient.Executor[*ShardProcessor]
+	YARPCConfig yarpc.Config
+	Config      clientcommon.Config
+	Logger      *zap.Logger
+	TimeSource  clock.TimeSource
 }
 
 // executorHost runs the executor, the spectator and the forwarding outbound of ExecutorModule.
 type executorHost struct {
-	middleware *InboundMiddleware
-	spectator  spectatorclient.Spectator
-	executor   executorclient.Executor[*ShardProcessor]
-	inbound    *grpc.Inbound
-	outbound   *grpc.Outbound
+	spectator spectatorclient.Spectator
+	executor  executorclient.Executor[*ShardProcessor]
+	inbound   *grpc.Inbound
+	outbound  *grpc.Outbound
 }
 
-func newExecutorHost(p executorHostParams, opts []Option) (*executorHost, error) {
+// newExecutorHost binds the middleware during fx.New, before the dispatcher starts serving requests.
+func newExecutorHost(p executorHostParams) (*executorHost, error) {
 	inbound, grpcTransport, err := grpcInbound(p.YARPCConfig)
 	if err != nil {
 		return nil, err
@@ -97,21 +138,14 @@ func newExecutorHost(p executorHostParams, opts []Option) (*executorHost, error)
 	chooser.Spectator = spectator
 	outbound := grpcTransport.NewOutbound(chooser)
 
-	m := &InboundMiddleware{
-		Spectator:    spectator,
-		Executor:     p.Executor,
-		MetricsScope: p.MetricsScope,
-		Forwarder:    middleware.ApplyUnaryOutbound(outbound, p.YARPCConfig.OutboundMiddleware.Unary),
-	}
-	for _, opt := range opts {
-		opt(m)
-	}
+	p.Middleware.Spectator = spectator
+	p.Middleware.Executor = p.Executor
+	p.Middleware.Forwarder = middleware.ApplyUnaryOutbound(outbound, p.YARPCConfig.OutboundMiddleware.Unary)
 	return &executorHost{
-		middleware: m,
-		spectator:  p.Spectator,
-		executor:   p.Executor,
-		inbound:    inbound,
-		outbound:   outbound,
+		spectator: p.Spectator,
+		executor:  p.Executor,
+		inbound:   inbound,
+		outbound:  outbound,
 	}, nil
 }
 

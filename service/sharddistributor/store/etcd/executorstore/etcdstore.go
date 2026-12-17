@@ -434,15 +434,25 @@ func (s *executorStoreImpl) AssignShards(ctx context.Context, namespace string, 
 	if len(ops) == 0 {
 		return request.ExpectedAssignmentRevision, nil
 	}
-	ops = append(ops, s.touchAssignmentVersion(namespace))
+	return s.commitIfAssignmentsUnchanged(ctx, namespace, ops, request.ExpectedAssignmentRevision, guard)
+}
 
+// commitIfAssignmentsUnchanged commits ops and moves the assignment version if the assignment revision is still
+// expectedAssignmentRevision, and returns the assignment revision after the write.
+func (s *executorStoreImpl) commitIfAssignmentsUnchanged(
+	ctx context.Context,
+	namespace string,
+	ops []clientv3.Op,
+	expectedAssignmentRevision int64,
+	guard store.GuardFunc,
+) (int64, error) {
 	// The guard takes the transaction's only If, so the revision check and the writes go in a nested
 	// transaction.
 	assignmentVersionKey := etcdkeys.BuildAssignmentVersionKey(s.prefix, namespace)
-	assignmentsUnchanged := clientv3.Compare(clientv3.ModRevision(assignmentVersionKey), "=", request.ExpectedAssignmentRevision)
+	assignmentsUnchanged := clientv3.Compare(clientv3.ModRevision(assignmentVersionKey), "=", expectedAssignmentRevision)
 	writeIfAssignmentsUnchanged := clientv3.OpTxn(
 		[]clientv3.Cmp{assignmentsUnchanged},
-		ops,
+		append(ops, s.touchAssignmentVersion(namespace)),
 		[]clientv3.Op{clientv3.OpGet(assignmentVersionKey)},
 	)
 	txnResp, err := s.commitTxn(ctx, []clientv3.Op{writeIfAssignmentsUnchanged}, guard)
@@ -458,7 +468,7 @@ func (s *executorStoreImpl) AssignShards(ctx context.Context, namespace string, 
 		return 0, fmt.Errorf(
 			"%w: assignments changed, expected assignment revision %d, stored %d",
 			store.ErrVersionConflict,
-			request.ExpectedAssignmentRevision,
+			expectedAssignmentRevision,
 			storedAssignmentRevision,
 		)
 	}

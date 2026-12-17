@@ -65,6 +65,13 @@ func (s *ResettableSignal) Wait(ctx context.Context) error {
 	}
 }
 
+// IsDone reports whether Done was called since the last Reset.
+func (s *ResettableSignal) IsDone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.done
+}
+
 // Reset resets the signal to waiting state. Any goroutines currently blocked in Wait()
 // will immediately be unblocked with ErrReset.
 func (s *ResettableSignal) Reset() {

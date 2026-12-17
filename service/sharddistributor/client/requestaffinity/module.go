@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/uber-go/tally"
@@ -44,9 +43,6 @@ type Config struct {
 
 // shardNumWait bounds how long startup waits for the shard manager, so its outage cannot block deploys.
 const shardNumWait = 5 * time.Second
-
-// readinessInterval is how often the host checks whether the spectator has state.
-const readinessInterval = time.Second
 
 // shardManagerOutbound is the outbound in the service's YARPC config that reaches the shard manager.
 const shardManagerOutbound = "shard-manager"
@@ -126,15 +122,11 @@ type executorHostParams struct {
 
 // executorHost runs the executor, the spectator and the forwarding outbound of ExecutorModule.
 type executorHost struct {
-	middleware *InboundMiddleware
-	spectator  spectatorclient.Spectator
-	executor   executorclient.Executor[*ShardProcessor]
-	inbound    *grpc.Inbound
-	outbound   *grpc.Outbound
-	logger     *zap.Logger
-	timeSource clock.TimeSource
-	cancel     context.CancelFunc
-	polling    sync.WaitGroup
+	spectator spectatorclient.Spectator
+	executor  executorclient.Executor[*ShardProcessor]
+	inbound   *grpc.Inbound
+	outbound  *grpc.Outbound
+	logger    *zap.Logger
 }
 
 // newExecutorHost binds the middleware during fx.New, before the dispatcher starts serving requests.
@@ -154,13 +146,11 @@ func newExecutorHost(p executorHostParams) (*executorHost, error) {
 	p.Middleware.Executor = p.Executor
 	p.Middleware.Forwarder = middleware.ApplyUnaryOutbound(outbound, p.YARPCConfig.OutboundMiddleware.Unary)
 	return &executorHost{
-		spectator:  p.Spectator,
-		executor:   p.Executor,
-		inbound:    inbound,
-		outbound:   outbound,
-		logger:     p.Logger,
-		middleware: p.Middleware,
-		timeSource: p.TimeSource,
+		spectator: p.Spectator,
+		executor:  p.Executor,
+		inbound:   inbound,
+		outbound:  outbound,
+		logger:    p.Logger,
 	}, nil
 }
 
@@ -210,49 +200,14 @@ func (h *executorHost) start(ctx context.Context) (err error) {
 		return err
 	}
 	h.executor.Start(ctx)
-	// Started last, since a failed start returns before polling could be stopped.
-	pollCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	h.cancel = cancel
-	h.polling.Go(func() { h.pollReadiness(pollCtx) })
 	return nil
 }
 
 func (h *executorHost) stop() error {
-	h.cancel()
-	h.polling.Wait()
 	h.executor.Stop()
 	err := h.outbound.Stop()
 	h.spectator.Stop()
 	return err
-}
-
-// pollReadiness keeps the middleware's ready flag in line with whether the spectator has state.
-func (h *executorHost) pollReadiness(ctx context.Context) {
-	ticker := h.timeSource.NewTicker(readinessInterval)
-	defer ticker.Stop()
-	for {
-		h.checkReadiness(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.Chan():
-		}
-	}
-}
-
-func (h *executorHost) checkReadiness(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
-	_, err := h.spectator.GetShardNum(ctx)
-	ready := err == nil
-	if h.middleware.ready.Swap(ready) == ready {
-		return
-	}
-	if ready {
-		h.logger.Info("request affinity routes requests")
-		return
-	}
-	h.logger.Error("request affinity serves requests locally, since the spectator has no state", zap.Error(err))
 }
 
 // publishAddress adds the address other hosts forward requests to, unless the service set one in its

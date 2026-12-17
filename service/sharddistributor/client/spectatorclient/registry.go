@@ -14,6 +14,9 @@ import (
 
 var errStoppedBeforeState = errors.New("spectator stopped before receiving state")
 
+// ErrNoState is returned by lookups that do not wait, until the spectator has state for its namespace.
+var ErrNoState = errors.New("spectator has no state for the namespace")
+
 // registry is the namespace state the spectator routes on. The stream and the poller both update it.
 type registry struct {
 	mu sync.RWMutex
@@ -150,6 +153,14 @@ func (r *registry) lookup(ctx context.Context, shardKey string) (owner *ShardOwn
 	if err := r.ready.Wait(ctx); err != nil {
 		return nil, false, fmt.Errorf("wait for first state: %w", err)
 	}
+	return r.lookupLocal(shardKey)
+}
+
+// lookupLocal is lookup without waiting.
+func (r *registry) lookupLocal(shardKey string) (owner *ShardOwner, drained bool, err error) {
+	if !r.ready.IsDone() {
+		return nil, false, ErrNoState
+	}
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -166,6 +177,14 @@ func (r *registry) lookup(ctx context.Context, shardKey string) (owner *ShardOwn
 func (r *registry) getShardNum(ctx context.Context) (int64, error) {
 	if err := r.ready.Wait(ctx); err != nil {
 		return 0, fmt.Errorf("wait for first state: %w", err)
+	}
+	return r.shardNumLocal()
+}
+
+// shardNumLocal is getShardNum without waiting.
+func (r *registry) shardNumLocal() (int64, error) {
+	if !r.ready.IsDone() {
+		return 0, ErrNoState
 	}
 
 	r.mu.RLock()

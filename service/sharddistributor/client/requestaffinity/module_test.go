@@ -140,31 +140,6 @@ func TestExecutorHost_StartsWithoutShardManager(t *testing.T) {
 	assert.NoError(t, h.stop())
 }
 
-func TestExecutorHost_ReadyFollowsSpectatorState(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	spectator := spectatorclient.NewMockSpectator(ctrl)
-	spectator.EXPECT().Start(gomock.Any())
-	// Startup and the first poll find state, and the second poll finds it lost.
-	gomock.InOrder(
-		spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), nil).Times(2),
-		spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(0), context.DeadlineExceeded),
-	)
-	spectator.EXPECT().Stop()
-	executor := executorclient.NewMockExecutor[*ShardProcessor](ctrl)
-	executor.EXPECT().GetMetadata().Return(map[string]string{clientcommon.GrpcAddressMetadataKey: "10.0.0.1:7953"})
-	executor.EXPECT().Start(gomock.Any())
-	executor.EXPECT().Stop()
-	h, _ := newTestExecutorHost(t, spectator, executor)
-	timeSource := h.timeSource.(clock.MockedTimeSource)
-
-	require.NoError(t, h.start(context.Background()))
-	require.Eventually(t, h.middleware.ready.Load, time.Second, time.Millisecond)
-	timeSource.BlockUntil(1)
-	timeSource.Advance(readinessInterval)
-	require.Eventually(t, func() bool { return !h.middleware.ready.Load() }, time.Second, time.Millisecond)
-	assert.NoError(t, h.stop())
-}
-
 func TestExecutorHost_RequiresGRPCInbound(t *testing.T) {
 	_, err := newExecutorHost(executorHostParams{YARPCConfig: yarpc.Config{Name: "server", Inbounds: yarpc.Inbounds{http.NewTransport().NewInbound("127.0.0.1:0")}}})
 	assert.ErrorContains(t, err, "needs a gRPC inbound")
@@ -173,7 +148,7 @@ func TestExecutorHost_RequiresGRPCInbound(t *testing.T) {
 func spectatorWithShards(ctrl *gomock.Controller, shardNumErr error) spectatorclient.Spectator {
 	spectator := spectatorclient.NewMockSpectator(ctrl)
 	spectator.EXPECT().Start(gomock.Any())
-	spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), shardNumErr).MinTimes(1)
+	spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), shardNumErr)
 	spectator.EXPECT().Stop()
 	return spectator
 }
@@ -193,8 +168,7 @@ func newTestExecutorHost(t *testing.T, spectator spectatorclient.Spectator, exec
 		TimeSource:  clock.NewMockedTimeSource(),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, KeySpectator{spectator}, m.Spectator)
-	assert.Equal(t, executor, m.Executor)
+	assert.Equal(t, &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor, Forwarder: m.Forwarder}, m)
 	assert.NotNil(t, m.Forwarder)
 
 	dispatcher := yarpc.NewDispatcher(cfg)

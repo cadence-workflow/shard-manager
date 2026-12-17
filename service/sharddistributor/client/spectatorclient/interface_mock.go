@@ -70,6 +70,36 @@ func (mr *MockSpectatorMockRecorder) GetShardOwner(ctx, shardKey any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetShardOwner", reflect.TypeOf((*MockSpectator)(nil).GetShardOwner), ctx, shardKey)
 }
 
+// LookupShardNum mocks base method.
+func (m *MockSpectator) LookupShardNum() (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LookupShardNum")
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LookupShardNum indicates an expected call of LookupShardNum.
+func (mr *MockSpectatorMockRecorder) LookupShardNum() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LookupShardNum", reflect.TypeOf((*MockSpectator)(nil).LookupShardNum))
+}
+
+// LookupShardOwner mocks base method.
+func (m *MockSpectator) LookupShardOwner(shardKey string) (*ShardOwner, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LookupShardOwner", shardKey)
+	ret0, _ := ret[0].(*ShardOwner)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LookupShardOwner indicates an expected call of LookupShardOwner.
+func (mr *MockSpectatorMockRecorder) LookupShardOwner(shardKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LookupShardOwner", reflect.TypeOf((*MockSpectator)(nil).LookupShardOwner), shardKey)
+}
+
 // Start mocks base method.
 func (m *MockSpectator) Start(ctx context.Context) error {
 	m.ctrl.T.Helper()

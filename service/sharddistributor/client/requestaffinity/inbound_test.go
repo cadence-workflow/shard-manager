@@ -90,27 +90,28 @@ func TestInboundMiddleware_ServesForwardedRequestHere(t *testing.T) {
 func TestInboundMiddleware_Route(t *testing.T) {
 	foo := []string{"foo.v1.FooAPI"}
 	tests := map[string]struct {
-		apis          []string
-		procedure     string
-		shardKey      string
-		awaitingState bool
-		forwards      string // the forwarded header, if set
-		ownerErr      error
-		ownerID       string
-		processErr    error
-		wantForward   bool
-		wantRoute     string
-		wantCounted   bool
+		apis        []string
+		procedure   string
+		shardKey    string
+		shardNumErr error
+		forwards    string // the forwarded header, if set
+		ownerErr    error
+		ownerID     string
+		processErr  error
+		wantForward bool
+		wantRoute   string
+		wantCounted bool
 	}{
 		"no shard key":                {wantRoute: metricsconstants.RouteNoShardKey},
-		"owner unknown":               {shardKey: "user-1", ownerErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerLookupFailed},
+		"no state":                    {shardKey: "user-1", shardNumErr: spectatorclient.ErrNoState, wantRoute: metricsconstants.RouteNotReady},
+		"owner lookup fails":          {shardKey: "user-1", ownerErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerLookupFailed},
+		"no owner known":              {shardKey: "user-1", wantRoute: metricsconstants.RouteOwnerLookupFailed},
 		"owner":                       {shardKey: "user-1", ownerID: "self", wantRoute: metricsconstants.RouteOwner, wantCounted: true},
 		"owner without processor":     {shardKey: "user-1", ownerID: "self", processErr: assert.AnError, wantRoute: metricsconstants.RouteOwnerNotCounted},
 		"other owner":                 {shardKey: "user-1", ownerID: "other", wantForward: true, wantRoute: metricsconstants.RouteForwarded},
 		"other owner, forwarded":      {shardKey: "user-1", ownerID: "other", forwards: "1", wantRoute: metricsconstants.RouteAlreadyForwarded},
 		"other owner, bad count":      {shardKey: "user-1", ownerID: "other", forwards: "x", wantRoute: metricsconstants.RouteMalformedForward},
 		"other owner, negative count": {shardKey: "user-1", ownerID: "other", forwards: "-1", wantRoute: metricsconstants.RouteMalformedForward},
-		"awaiting state":              {shardKey: "user-1", ownerID: "other", awaitingState: true, wantRoute: metricsconstants.RouteNotReady},
 		"listed API":                  {apis: foo, procedure: "foo.v1.FooAPI::Get", shardKey: "user-1", ownerID: "other", wantForward: true, wantRoute: metricsconstants.RouteForwarded},
 		"other API":                   {apis: foo, procedure: "bar.v1.BarAPI::Get", shardKey: "user-1", ownerID: "other", wantRoute: metricsconstants.RouteOtherAPI},
 	}
@@ -120,13 +121,15 @@ func TestInboundMiddleware_Route(t *testing.T) {
 			timeSource := clock.NewMockedTimeSource()
 			p, _ := (&ShardProcessorFactory{TimeSource: timeSource}).NewShardProcessor("12")
 			spectator := spectatorclient.NewMockSpectator(ctrl)
-			spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), nil).AnyTimes()
-			spectator.EXPECT().GetShardOwner(gomock.Any(), "12").
-				Return(&spectatorclient.ShardOwner{ExecutorID: tt.ownerID}, tt.ownerErr).AnyTimes()
+			var owner *spectatorclient.ShardOwner
+			if tt.ownerID != "" {
+				owner = &spectatorclient.ShardOwner{ExecutorID: tt.ownerID}
+			}
+			spectator.EXPECT().LookupShardNum().Return(int64(16), tt.shardNumErr).AnyTimes()
+			spectator.EXPECT().LookupShardOwner("12").Return(owner, tt.ownerErr).AnyTimes()
 			executor := executorWithID(ctrl, "self")
 			executor.EXPECT().GetShardProcess(gomock.Any(), "12").Return(p, tt.processErr).AnyTimes()
 			m := &InboundMiddleware{Spectator: KeySpectator{spectator}, Executor: executor, APIs: tt.apis}
-			m.ready.Store(!tt.awaitingState)
 
 			req := &transport.Request{Procedure: tt.procedure, ShardKey: tt.shardKey}
 			if tt.forwards != "" {
@@ -142,26 +145,13 @@ func TestInboundMiddleware_Route(t *testing.T) {
 	}
 }
 
-// The spectator can lose its state before ready is cleared, and such a request is served here instead of blocking.
-func TestInboundMiddleware_ServesRequestHereWhileLookupWaits(t *testing.T) {
-	spectator := spectatorclient.NewMockSpectator(gomock.NewController(t))
-	spectator.EXPECT().GetShardNum(gomock.Any()).DoAndReturn(func(ctx context.Context) (int64, error) {
-		<-ctx.Done()
-		return 0, ctx.Err()
-	})
-	m := &InboundMiddleware{Spectator: KeySpectator{spectator}}
-	m.ready.Store(true)
-
-	forward, routeTag := m.route(context.Background(), &transport.Request{ShardKey: "user-1"})
-	assert.False(t, forward)
-	assert.Equal(t, metricsconstants.RouteOwnerLookupFailed, routeTag)
-}
-
 // spectatorWithOwner has 16 shards, and owner owns shard 12, which "user-1" hashes onto.
 func spectatorWithOwner(ctrl *gomock.Controller, owner *spectatorclient.ShardOwner) spectatorclient.Spectator {
 	spectator := spectatorclient.NewMockSpectator(ctrl)
 	spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), nil).AnyTimes()
 	spectator.EXPECT().GetShardOwner(gomock.Any(), "12").Return(owner, nil).AnyTimes()
+	spectator.EXPECT().LookupShardNum().Return(int64(16), nil).AnyTimes()
+	spectator.EXPECT().LookupShardOwner("12").Return(owner, nil).AnyTimes()
 	return spectator
 }
 
@@ -189,14 +179,12 @@ func startHost(t *testing.T, name string, owner *spectatorclient.ShardOwner) *ho
 	executor := executorWithID(ctrl, name)
 	executor.EXPECT().GetShardProcess(gomock.Any(), "12").Return(h.shard, nil).AnyTimes()
 
-	m := &InboundMiddleware{
+	h.address = startEchoServer(t, name, &InboundMiddleware{
 		Spectator:    spectator,
 		Executor:     executor,
 		MetricsScope: h.scope,
 		Forwarder:    newForwarder(t, spectator),
-	}
-	m.ready.Store(true)
-	h.address = startEchoServer(t, name, m)
+	})
 	return h
 }
 

@@ -308,8 +308,7 @@ func (s *executorStoreImpl) GetAssignmentState(ctx context.Context, namespace st
 	}, nil
 }
 
-// assignmentRevisionOf returns the assignment revision from the result of reading the assignment version
-// key, which is missing until the first write.
+// The version key is missing until the first write, and etcd compares a missing key's mod revision as 0.
 func assignmentRevisionOf(versionKVs []*mvccpb.KeyValue) int64 {
 	if len(versionKVs) == 0 {
 		return 0

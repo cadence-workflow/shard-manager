@@ -1183,7 +1183,6 @@ func assignShardForTest(ctx context.Context, t *testing.T, executorStore *execut
 	require.NoError(t, err)
 }
 
-// assignShardsAtStoredRevision writes the request on top of whatever assignments are stored.
 func assignShardsAtStoredRevision(
 	ctx context.Context,
 	t *testing.T,

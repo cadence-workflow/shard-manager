@@ -36,7 +36,7 @@ type Client interface {
 
 type ExecutorMetadata map[string]string
 
-type ExecutorTags map[string]string
+type ExecutorTags map[string][]string
 
 type Hostname string
 

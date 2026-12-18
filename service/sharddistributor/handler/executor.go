@@ -24,7 +24,7 @@ const (
 	_maxMetadataKeyLength = 128
 	_maxMetadataValueSize = 512 * 1024 // 512KB
 
-	_maxTags           = 64
+	_maxTagValues      = 64
 	_maxTagKeyLength   = 1024
 	_maxTagValueLength = 1024
 )
@@ -231,29 +231,48 @@ func validateMetadata(metadata map[string]string) error {
 	return nil
 }
 
-func validateTags(tags map[string]string) error {
-	if len(tags) > _maxTags {
-		return fmt.Errorf("heartbeat has %d tags, which exceeds the maximum of %d", len(tags), _maxTags)
+func validateTags(tags map[string][]string) error {
+	valueCount := 0
+	for _, values := range tags {
+		valueCount += len(values)
+	}
+	if valueCount > _maxTagValues {
+		return fmt.Errorf("heartbeat has %d tag values, which exceeds the maximum of %d", valueCount, _maxTagValues)
 	}
 
-	for key, value := range tags {
+	for key, values := range tags {
 		if len(key) > _maxTagKeyLength {
 			return fmt.Errorf("a tag key has length %d, which exceeds the maximum of %d", len(key), _maxTagKeyLength)
 		}
-		if len(value) > _maxTagValueLength {
-			return fmt.Errorf("tag %q has a value of length %d, which exceeds the maximum of %d", key, len(value), _maxTagValueLength)
+		if key == "" {
+			return fmt.Errorf("tag %q: keys must not be empty", key)
 		}
-		if key == "" || value == "" {
-			return fmt.Errorf("tag %q=%q: keys and values must not be empty", key, value)
+		if strings.Contains(key, "/") || strings.Contains(key, "=") {
+			return fmt.Errorf("tag %q: keys must not contain '/' or '='", key)
 		}
-		if strings.Contains(key, "/") || strings.Contains(value, "/") {
-			return fmt.Errorf("tag %q=%q: keys and values must not contain '/'", key, value)
+		if len(values) == 0 {
+			return fmt.Errorf("tag %q: must have at least one value", key)
 		}
-		if strings.Contains(key, "=") {
-			return fmt.Errorf("tag %q=%q: keys must not contain '='", key, value)
+		for _, value := range values {
+			if err := validateTagValue(value); err != nil {
+				return fmt.Errorf("tag %q: %w", key, err)
+			}
 		}
 	}
 
+	return nil
+}
+
+func validateTagValue(value string) error {
+	if len(value) > _maxTagValueLength {
+		return fmt.Errorf("a value has length %d, which exceeds the maximum of %d", len(value), _maxTagValueLength)
+	}
+	if value == "" {
+		return errors.New("values must not be empty")
+	}
+	if strings.Contains(value, "/") {
+		return fmt.Errorf("value %q must not contain '/'", value)
+	}
 	return nil
 }
 

@@ -155,19 +155,19 @@ func ShardStatisticsFromProto(value *storev1.ShardStatisticsValue) map[string]st
 }
 
 // TagsToProto converts executor tags to their stored value, sorted by key.
-func TagsToProto(tags map[string]string) *storev1.TagsValue {
+func TagsToProto(tags map[string][]string) *storev1.TagsValue {
 	stored := make([]*storev1.Tag, 0, len(tags))
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
-		stored = append(stored, &storev1.Tag{Key: key, Value: tags[key]})
+		stored = append(stored, &storev1.Tag{Key: key, Values: tags[key]})
 	}
 	return &storev1.TagsValue{Tags: stored}
 }
 
 // TagsFromProto converts a stored tags value back to executor tags.
-func TagsFromProto(value *storev1.TagsValue) map[string]string {
-	tags := make(map[string]string, len(value.GetTags()))
+func TagsFromProto(value *storev1.TagsValue) map[string][]string {
+	tags := make(map[string][]string, len(value.GetTags()))
 	for _, tag := range value.GetTags() {
-		tags[tag.GetKey()] = tag.GetValue()
+		tags[tag.GetKey()] = tag.GetValues()
 	}
 	return tags
 }

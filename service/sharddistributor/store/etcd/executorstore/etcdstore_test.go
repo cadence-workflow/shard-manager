@@ -153,7 +153,7 @@ func TestRecordHeartbeat_WritesTagsAndHostMetadataOnlyWhenChanged(t *testing.T) 
 		return resp.Kvs[0].ModRevision
 	}
 	// Metadata changes on the first and third heartbeats, so both branches of the heartbeat transaction run.
-	heartbeat := func(offset time.Duration, tags, metadata map[string]string) store.HeartbeatState {
+	heartbeat := func(offset time.Duration, tags map[string][]string, metadata map[string]string) store.HeartbeatState {
 		return store.HeartbeatState{
 			LastHeartbeat: now.Add(offset),
 			Status:        types.ExecutorStatusACTIVE,
@@ -163,15 +163,15 @@ func TestRecordHeartbeat_WritesTagsAndHostMetadataOnlyWhenChanged(t *testing.T) 
 		}
 	}
 
-	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(0, map[string]string{"zone": "ny51"}, map[string]string{"version": "1"})))
+	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(0, map[string][]string{"tag-key": {"tag-value-1", "tag-value-2"}}, map[string]string{"version": "1"})))
 	firstTagsRevision := modRevision(tagsKey)
 	firstHostMetadataRevision := modRevision(hostMetadataKey)
 
-	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(time.Second, map[string]string{"zone": "ny51"}, map[string]string{"version": "1"})))
-	assert.Equal(t, firstTagsRevision, modRevision(tagsKey), "unchanged tags must not be rewritten")
+	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(time.Second, map[string][]string{"tag-key": {"tag-value-2", "tag-value-1"}}, map[string]string{"version": "1"})))
+	assert.Equal(t, firstTagsRevision, modRevision(tagsKey), "tags with the same values in another order must not be rewritten")
 	assert.Equal(t, firstHostMetadataRevision, modRevision(hostMetadataKey), "unchanged host metadata must not be rewritten")
 
-	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(2*time.Second, map[string]string{"zone": "ny52"}, map[string]string{"version": "2"})))
+	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID, heartbeat(2*time.Second, map[string][]string{"tag-key": {"tag-value-3"}}, map[string]string{"version": "2"})))
 	changedTagsRevision := modRevision(tagsKey)
 	assert.Greater(t, changedTagsRevision, firstTagsRevision, "changed tags must be rewritten")
 	assert.Equal(t, firstHostMetadataRevision, modRevision(hostMetadataKey), "unchanged host metadata must not be rewritten")
@@ -181,7 +181,7 @@ func TestRecordHeartbeat_WritesTagsAndHostMetadataOnlyWhenChanged(t *testing.T) 
 
 	executorState, err := executorStore.GetExecutorState(ctx, tc.Namespace, executorID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"zone": "ny52"}, executorState.Heartbeat.Tags)
+	assert.Equal(t, map[string][]string{"tag-key": {"tag-value-3"}}, executorState.Heartbeat.Tags)
 }
 
 func TestRecordHeartbeat_NoCompression(t *testing.T) {

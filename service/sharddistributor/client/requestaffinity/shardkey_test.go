@@ -10,7 +10,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/spectatorclient"
 )
 
-func TestKeySpectator_GetShardOwnerByKey(t *testing.T) {
+func TestKeySpectator_ShardOwnerByKey(t *testing.T) {
 	owner := &spectatorclient.ShardOwner{ExecutorID: "executor-1"}
 	tests := map[string]struct {
 		shardNumErr error
@@ -29,8 +29,16 @@ func TestKeySpectator_GetShardOwnerByKey(t *testing.T) {
 			spectator := spectatorclient.NewMockSpectator(gomock.NewController(t))
 			spectator.EXPECT().GetShardNum(gomock.Any()).Return(int64(16), tt.shardNumErr)
 			spectator.EXPECT().GetShardOwner(gomock.Any(), "12").Return(owner, tt.ownerErr).MaxTimes(1)
+			spectator.EXPECT().LookupShardNum().Return(int64(16), tt.shardNumErr)
+			spectator.EXPECT().LookupShardOwner("12").Return(owner, tt.ownerErr).MaxTimes(1)
+			keySpectator := KeySpectator{spectator}
 
-			gotOwner, shardID, err := KeySpectator{spectator}.GetShardOwnerByKey(context.Background(), "user-1")
+			gotOwner, shardID, err := keySpectator.GetShardOwnerByKey(context.Background(), "user-1")
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantOwner, gotOwner)
+			assert.Equal(t, tt.wantShardID, shardID)
+
+			gotOwner, shardID, err = keySpectator.LookupShardOwnerByKey("user-1")
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.wantOwner, gotOwner)
 			assert.Equal(t, tt.wantShardID, shardID)

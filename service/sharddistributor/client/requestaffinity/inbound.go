@@ -2,9 +2,12 @@ package requestaffinity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/uber-go/tally"
 	"go.uber.org/yarpc/api/middleware"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/executorclient"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/requestaffinity/metricsconstants"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/spectatorclient"
 )
 
 // forwardedHeader carries how many times a request has been forwarded to its shard's owner.
@@ -28,6 +32,8 @@ type InboundMiddleware struct {
 	MetricsScope tally.Scope
 	// Forwarder sends a request to the owner of its shard, through an outbound using PeerChooser.
 	Forwarder transport.UnaryOutbound
+	// APIs limits routing to the procedures of these services, like "foo.v1.FooAPI". Empty means all.
+	APIs []string
 }
 
 var _ middleware.UnaryInbound = (*InboundMiddleware)(nil)
@@ -45,11 +51,19 @@ func (m *InboundMiddleware) Handle(ctx context.Context, req *transport.Request, 
 // under. Routing is best effort, so a request that cannot be routed is served here. The owner counts the
 // request on its shard's processor.
 func (m *InboundMiddleware) route(ctx context.Context, req *transport.Request) (forward bool, routeTag string) {
+	// Other APIs may set shard keys for their own purposes.
+	if api, _, _ := strings.Cut(req.Procedure, "::"); len(m.APIs) > 0 && !slices.Contains(m.APIs, api) {
+		return false, metricsconstants.RouteOtherAPI
+	}
 	if req.ShardKey == "" {
 		return false, metricsconstants.RouteNoShardKey
 	}
-	owner, shardID, err := m.Spectator.GetShardOwnerByKey(ctx, req.ShardKey)
-	if err != nil {
+	// A local lookup, since waiting for state or asking the shard manager would delay every request.
+	owner, shardID, err := m.Spectator.LookupShardOwnerByKey(req.ShardKey)
+	if errors.Is(err, spectatorclient.ErrNoState) {
+		return false, metricsconstants.RouteNotReady
+	}
+	if err != nil || owner == nil {
 		return false, metricsconstants.RouteOwnerLookupFailed
 	}
 

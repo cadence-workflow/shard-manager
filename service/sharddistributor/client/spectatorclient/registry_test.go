@@ -69,6 +69,17 @@ func TestRegistryLookupBeforeFirstState(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+func TestRegistryLocalLookupsWithoutState(t *testing.T) {
+	r := newRegistry()
+	_, _, err := r.lookupLocal("shard-1")
+	assert.ErrorIs(t, err, ErrNoState)
+
+	r.applyPolled(&types.WatchNamespaceStateResponse{ShardNum: 16})
+	r.resetReady() // disabled
+	_, err = r.shardNumLocal()
+	assert.ErrorIs(t, err, ErrNoState, "the held state may be stale")
+}
+
 func TestRegistryFailedBuildBeforeFirstState(t *testing.T) {
 	tests := []struct {
 		name  string

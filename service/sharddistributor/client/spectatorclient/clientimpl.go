@@ -94,6 +94,29 @@ func (s *spectatorImpl) GetShardNum(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("lookup shard count: %w", err)
 	}
+	return s.checkShardNum(shardNum)
+}
+
+func (s *spectatorImpl) LookupShardOwner(shardKey string) (*ShardOwner, error) {
+	owner, drained, err := s.registry.lookupLocal(shardKey)
+	if err != nil {
+		return nil, err
+	}
+	if drained {
+		return nil, &types.ShardDrainedError{Namespace: s.namespace, ShardKey: shardKey}
+	}
+	return owner, nil
+}
+
+func (s *spectatorImpl) LookupShardNum() (int64, error) {
+	shardNum, err := s.registry.shardNumLocal()
+	if err != nil {
+		return 0, err
+	}
+	return s.checkShardNum(shardNum)
+}
+
+func (s *spectatorImpl) checkShardNum(shardNum int64) (int64, error) {
 	if shardNum == 0 {
 		return 0, fmt.Errorf("namespace %s: %w", s.namespace, ErrNoShardNum)
 	}

@@ -76,6 +76,13 @@ type Spectator interface {
 
 	// GetShardNum returns the number of shards in the namespace, once the first state has arrived
 	GetShardNum(ctx context.Context) (int64, error)
+
+	// LookupShardOwner is GetShardOwner from local state only, so it never blocks. A nil owner means
+	// none is known, and ErrNoState means no state has arrived.
+	LookupShardOwner(shardKey string) (*ShardOwner, error)
+
+	// LookupShardNum is GetShardNum without waiting, so it returns ErrNoState until state arrives.
+	LookupShardNum() (int64, error)
 }
 
 // newClient adds hedging, timeouts, retries and metrics to a raw shard distributor client.

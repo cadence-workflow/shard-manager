@@ -197,6 +197,9 @@ func TestGetShardOwner_DrainedShard(t *testing.T) {
 			spectator.watcher.handleResponse(tt.response)
 
 			owner, err := spectator.GetShardOwner(context.Background(), tt.shardKey)
+			localOwner, localErr := spectator.LookupShardOwner(tt.shardKey)
+			assert.Equal(t, owner, localOwner)
+			assert.Equal(t, err, localErr)
 
 			if tt.wantDrained {
 				var drainedErr *types.ShardDrainedError
@@ -315,6 +318,9 @@ func TestGetShardNum(t *testing.T) {
 			spectator.registry.close()
 
 			shardNum, err := spectator.GetShardNum(context.Background())
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.want, shardNum)
+			shardNum, err = spectator.LookupShardNum()
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.want, shardNum)
 		})

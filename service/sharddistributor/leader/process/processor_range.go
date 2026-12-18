@@ -1,6 +1,7 @@
 package process
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -21,6 +22,10 @@ const initialRangeBits = 6
 func (p *namespaceProcessor) rebalanceRanges(ctx context.Context, namespaceState *store.NamespaceState, metricsLoopScope metrics.Scope) error {
 	executors := p.classifyExecutors(namespaceState)
 	cover, err := p.getOrCreateRangeCover(ctx, namespaceState, executors.assignable, metricsLoopScope)
+	if err != nil {
+		return err
+	}
+	cover, err = p.reassignRangesToAssignableExecutors(ctx, cover, executors.assignable, metricsLoopScope)
 	if err != nil {
 		return err
 	}
@@ -52,6 +57,30 @@ func (p *namespaceProcessor) getOrCreateRangeCover(ctx context.Context, namespac
 	}
 	p.logger.Info("Created initial range cover", tag.ShardExecutors(executorIDs))
 	return cover, nil
+}
+
+// reassignRangesToAssignableExecutors returns the cover as stored after the move, writing it only when a range moved.
+func (p *namespaceProcessor) reassignRangesToAssignableExecutors(ctx context.Context, cover *store.RangeCover, assignableExecutors map[string]struct{}, metricsLoopScope metrics.Scope) (*store.RangeCover, error) {
+	if cover == nil {
+		return nil, nil
+	}
+	if len(assignableExecutors) == 0 {
+		p.logger.Debug("No active executors found. Cannot move ranges.")
+		metricsLoopScope.AddCounter(metrics.ShardDistributorAssignLoopNoActiveExecutors, 1)
+		return cover, nil
+	}
+	moved, previousOwners, err := moveRangesToAssignableExecutors(cover, assignableExecutors)
+	if err != nil {
+		return nil, fmt.Errorf("move ranges: %w", err)
+	}
+	if len(previousOwners) == 0 {
+		return cover, nil
+	}
+	if err := p.shardStore.AssignRanges(ctx, p.namespaceCfg.Name, store.AssignRangesRequest{Cover: moved}, p.election.Guard()); err != nil {
+		return nil, fmt.Errorf("assign ranges: %w", err)
+	}
+	p.logger.Info("Moved ranges to assignable executors", tag.Dynamic("moved-ranges", len(previousOwners)), tag.ShardExecutors(slices.Compact(slices.Sorted(slices.Values(previousOwners)))))
+	return moved, nil
 }
 
 // deleteStaleNonOwners keeps stale executors that own a range, since deleting one would leave its ranges unroutable.
@@ -103,4 +132,34 @@ func newInitialCover(executorIDs []string) (*store.RangeCover, error) {
 		})
 	}
 	return store.NewRangeCover(ranges)
+}
+
+// moveRangesToAssignableExecutors gives each range whose owner is not assignable to the assignable executor that owns
+// the fewest ranges so far, the smallest ID first on a tie. It also returns the previous owner of each moved range.
+// assignableExecutors must not be empty.
+func moveRangesToAssignableExecutors(cover *store.RangeCover, assignableExecutors map[string]struct{}) (*store.RangeCover, []string, error) {
+	ranges := cover.Ranges()
+	rangeCounts := make(map[string]int)
+	for _, r := range ranges {
+		rangeCounts[r.ExecutorID]++
+	}
+	executorIDs := slices.Sorted(maps.Keys(assignableExecutors))
+
+	var previousOwners []string
+	for i, r := range ranges {
+		if _, assignable := assignableExecutors[r.ExecutorID]; assignable {
+			continue
+		}
+		newOwner := slices.MinFunc(executorIDs, func(a, b string) int { return cmp.Compare(rangeCounts[a], rangeCounts[b]) })
+		moved := *r
+		moved.ExecutorID = newOwner
+		ranges[i] = &moved
+		rangeCounts[newOwner]++
+		previousOwners = append(previousOwners, r.ExecutorID)
+	}
+	movedCover, err := store.NewRangeCover(ranges)
+	if err != nil {
+		return nil, nil, err
+	}
+	return movedCover, previousOwners, nil
 }

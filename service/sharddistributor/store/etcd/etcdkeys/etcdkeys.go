@@ -38,6 +38,7 @@ const (
 	ExecutorMetadataKey        ExecutorKeyType = "metadata"
 	ExecutorShardStatisticsKey ExecutorKeyType = "statistics"
 	ExecutorHostMetadataKey    ExecutorKeyType = "host_metadata"
+	ExecutorTagsKey            ExecutorKeyType = "tags"
 )
 
 // BuildExecutorKey constructs the etcd key for a specific executor and key type.

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func TestExecutorValueEncoderRoundTrip(t *testing.T) {
 	statistics := map[string]store.ShardStatistics{
 		"shard-1": {SmoothedLoad: shardLoad, LastUpdateTime: lastUpdated, LastMoveTime: lastUpdated},
 	}
+	tags := map[string]string{"zone": "ny51", "region": "ny"}
 
 	tests := map[string]struct {
 		compression string
@@ -71,7 +73,33 @@ func TestExecutorValueEncoderRoundTrip(t *testing.T) {
 			gotStatistics, err := DecodeShardStatistics(encodedStatistics)
 			require.NoError(t, err)
 			assert.Equal(t, statistics, gotStatistics)
+
+			encodedTags, err := encoder.EncodeTags(tags)
+			require.NoError(t, err)
+			gotTags, err := DecodeTags(encodedTags)
+			require.NoError(t, err)
+			assert.Equal(t, tags, gotTags)
 		})
+	}
+}
+
+func TestEncodeTagsIsDeterministic(t *testing.T) {
+	tags := make(map[string]string)
+	for i := range 32 {
+		tags[fmt.Sprintf("key-%d", i)] = fmt.Sprintf("value-%d", i)
+	}
+
+	for _, encoding := range []Encoding{EncodingJSON, EncodingProtobuf} {
+		encoder, err := NewExecutorValueEncoder(CompressionSnappy, encoding)
+		require.NoError(t, err)
+
+		want, err := encoder.EncodeTags(tags)
+		require.NoError(t, err)
+		for range 20 {
+			got, err := encoder.EncodeTags(tags)
+			require.NoError(t, err)
+			require.Equal(t, want, got, "encoding %d", encoding)
+		}
 	}
 }
 
@@ -89,8 +117,10 @@ func TestJSONValuesNeverStartWithProtobufMarker(t *testing.T) {
 	require.NoError(t, err)
 	encodedStatistics, err := encoder.EncodeShardStatistics(map[string]store.ShardStatistics{})
 	require.NoError(t, err)
+	encodedTags, err := encoder.EncodeTags(map[string]string{})
+	require.NoError(t, err)
 
-	for _, encoded := range [][]byte{encodedStatus, encodedReportedShards, encodedAssignedState, encodedStatistics} {
+	for _, encoded := range [][]byte{encodedStatus, encodedReportedShards, encodedAssignedState, encodedStatistics, encodedTags} {
 		require.NotEmpty(t, encoded)
 		assert.NotEqual(t, _protobufMarker, encoded[0], "value %q", encoded)
 	}

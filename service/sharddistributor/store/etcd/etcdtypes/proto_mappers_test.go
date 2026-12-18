@@ -288,6 +288,18 @@ func TestShardStatisticsProtoRoundTrip(t *testing.T) {
 	assert.Equal(t, statistics, got)
 }
 
+func TestTagsProtoRoundTrip(t *testing.T) {
+	tags := map[string]string{"zone": "ny51", "region": "ny"}
+
+	value := TagsToProto(tags)
+	assert.Equal(t, []*storev1.Tag{{Key: "region", Value: "ny"}, {Key: "zone", Value: "ny51"}}, value.GetTags())
+
+	decoded := &storev1.TagsValue{}
+	roundTripBytes(t, value, decoded)
+
+	assert.Equal(t, tags, TagsFromProto(decoded))
+}
+
 func TestProtoMappersReducePrecision(t *testing.T) {
 	timeWithNanos := time.Date(2026, 11, 8, 12, 0, 0, 123456789, time.UTC)
 	timeWithMillis := time.Date(2026, 11, 8, 12, 0, 0, 123000000, time.UTC)

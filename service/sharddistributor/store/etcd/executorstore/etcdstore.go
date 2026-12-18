@@ -104,15 +104,15 @@ func (s *executorStoreImpl) RecordHeartbeat(ctx context.Context, namespace, exec
 			return fmt.Errorf("marshal host metadata: %w", err)
 		}
 		hostMetadataKey := etcdkeys.BuildExecutorKey(s.prefix, namespace, executorID, etcdkeys.ExecutorHostMetadataKey)
-		ops = append(ops, clientv3.OpPut(hostMetadataKey, string(hostMetadataData)))
+		ops = append(ops, putIfChanged(hostMetadataKey, string(hostMetadataData)))
 	}
 	if len(request.Tags) > 0 {
-		tagsData, err := json.Marshal(request.Tags)
+		encodedTags, err := encoder.EncodeTags(request.Tags)
 		if err != nil {
-			return fmt.Errorf("marshal tags: %w", err)
+			return fmt.Errorf("encode tags: %w", err)
 		}
 		tagsKey := etcdkeys.BuildExecutorKey(s.prefix, namespace, executorID, etcdkeys.ExecutorTagsKey)
-		ops = append(ops, clientv3.OpPut(tagsKey, string(tagsData)))
+		ops = append(ops, putIfChanged(tagsKey, string(encodedTags)))
 	}
 
 	// Metadata reaches spectators, so a heartbeat that changes it also moves the assignment version.
@@ -130,6 +130,16 @@ func (s *executorStoreImpl) RecordHeartbeat(ctx context.Context, namespace, exec
 		return fmt.Errorf("record heartbeat: %w", err)
 	}
 	return nil
+}
+
+// putIfChanged writes value to key only when the key holds a different value. A value compare
+// fails on a missing key, so a missing key is written.
+func putIfChanged(key, value string) clientv3.Op {
+	return clientv3.OpTxn(
+		[]clientv3.Cmp{clientv3.Compare(clientv3.Value(key), "=", value)},
+		nil,
+		[]clientv3.Op{clientv3.OpPut(key, value)},
+	)
 }
 
 // RecordShardStatistics persists prepared statistics if the executor's

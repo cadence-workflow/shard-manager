@@ -72,8 +72,8 @@ func ParseExecutorKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyValue) (map
 			}
 			execData.HostMetadata = &hostMetadata
 		case etcdkeys.ExecutorTagsKey:
-			var tags map[string]string
-			if err := json.Unmarshal(kv.Value, &tags); err != nil {
+			tags, err := DecodeTags(kv.Value)
+			if err != nil {
 				return nil, fmt.Errorf("parse tags for %s: %w", executorID, err)
 			}
 			execData.Tags = tags

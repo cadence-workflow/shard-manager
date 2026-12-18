@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,116 +248,6 @@ func TestHeartbeat(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("SkipsUnchangedHostMetadata", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		mockStore := store.NewMockStore(ctrl)
-		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
-
-		req := &types.ExecutorHeartbeatRequest{
-			Namespace:    namespace,
-			ExecutorID:   executorID,
-			Status:       types.ExecutorStatusACTIVE,
-			HostMetadata: &types.HostMetadata{HostName: "host-name"},
-		}
-
-		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
-			Heartbeat: &store.HeartbeatState{
-				HostMetadata: &types.HostMetadata{HostName: "host-name"},
-			},
-		}, nil)
-		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
-			LastHeartbeat: now,
-			Status:        types.ExecutorStatusACTIVE,
-		})
-
-		_, err := handler.Heartbeat(ctx, req)
-		require.NoError(t, err)
-	})
-
-	t.Run("RewritesChangedHostMetadata", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		mockStore := store.NewMockStore(ctrl)
-		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
-
-		req := &types.ExecutorHeartbeatRequest{
-			Namespace:    namespace,
-			ExecutorID:   executorID,
-			Status:       types.ExecutorStatusACTIVE,
-			HostMetadata: &types.HostMetadata{HostName: "host-b"},
-		}
-
-		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
-			Heartbeat: &store.HeartbeatState{
-				HostMetadata: &types.HostMetadata{HostName: "host-a"},
-			},
-		}, nil)
-		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
-			LastHeartbeat: now,
-			Status:        types.ExecutorStatusACTIVE,
-			HostMetadata:  &types.HostMetadata{HostName: "host-b"},
-		})
-
-		_, err := handler.Heartbeat(ctx, req)
-		require.NoError(t, err)
-	})
-
-	t.Run("SkipsUnchangedTags", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		mockStore := store.NewMockStore(ctrl)
-		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
-
-		req := &types.ExecutorHeartbeatRequest{
-			Namespace:  namespace,
-			ExecutorID: executorID,
-			Status:     types.ExecutorStatusACTIVE,
-			Tags:       map[string]string{"zone": "zone-1"},
-		}
-
-		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
-			Heartbeat: &store.HeartbeatState{
-				Tags: map[string]string{"zone": "zone-1"},
-			},
-		}, nil)
-		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
-			LastHeartbeat: now,
-			Status:        types.ExecutorStatusACTIVE,
-		})
-
-		_, err := handler.Heartbeat(ctx, req)
-		require.NoError(t, err)
-	})
-
-	t.Run("RewritesChangedTags", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		mockStore := store.NewMockStore(ctrl)
-		mockTimeSource := clock.NewMockedTimeSourceAt(now)
-		handler := newTestExecutorHandler(t, mockStore, mockTimeSource)
-
-		req := &types.ExecutorHeartbeatRequest{
-			Namespace:  namespace,
-			ExecutorID: executorID,
-			Status:     types.ExecutorStatusACTIVE,
-			Tags:       map[string]string{"zone": "zone-2"},
-		}
-
-		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{
-			Heartbeat: &store.HeartbeatState{
-				Tags: map[string]string{"zone": "zone-1"},
-			},
-		}, nil)
-		mockStore.EXPECT().RecordHeartbeat(gomock.Any(), namespace, executorID, store.HeartbeatState{
-			LastHeartbeat: now,
-			Status:        types.ExecutorStatusACTIVE,
-			Tags:          map[string]string{"zone": "zone-2"},
-		})
-
-		_, err := handler.Heartbeat(ctx, req)
-		require.NoError(t, err)
-	})
-
 	t.Run("RejectsInvalidTags", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockStore := store.NewMockStore(ctrl)
@@ -377,6 +269,13 @@ func TestHeartbeat(t *testing.T) {
 }
 
 func TestValidateTags(t *testing.T) {
+	tooManyTags := make(map[string]string, _maxTags+1)
+	for i := range _maxTags + 1 {
+		tooManyTags[fmt.Sprintf("key-%d", i)] = "value"
+	}
+	longKey := strings.Repeat("k", _maxTagKeyLength+1)
+	longValue := strings.Repeat("v", _maxTagValueLength+1)
+
 	tests := []struct {
 		name    string
 		tags    map[string]string
@@ -409,6 +308,21 @@ func TestValidateTags(t *testing.T) {
 			name:    "when a value contains a path separator, it rejects them",
 			tags:    map[string]string{"zone": "zone/1"},
 			wantErr: `tag "zone"="zone/1": keys and values must not contain '/'`,
+		},
+		{
+			name:    "when there are too many tags, it rejects them",
+			tags:    tooManyTags,
+			wantErr: fmt.Sprintf("heartbeat has %d tags, which exceeds the maximum of %d", _maxTags+1, _maxTags),
+		},
+		{
+			name:    "when a key is too long, it rejects them",
+			tags:    map[string]string{longKey: "ny51"},
+			wantErr: fmt.Sprintf("a tag key has length %d, which exceeds the maximum of %d", len(longKey), _maxTagKeyLength),
+		},
+		{
+			name:    "when a value is too long, it rejects them",
+			tags:    map[string]string{"zone": longValue},
+			wantErr: fmt.Sprintf("tag %q has a value of length %d, which exceeds the maximum of %d", "zone", len(longValue), _maxTagValueLength),
 		},
 		{
 			name:    "when a key contains '=', it rejects them",

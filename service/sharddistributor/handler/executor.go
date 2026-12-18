@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
@@ -24,6 +23,10 @@ const (
 	_maxMetadataKeys      = 32
 	_maxMetadataKeyLength = 128
 	_maxMetadataValueSize = 512 * 1024 // 512KB
+
+	_maxTags           = 64
+	_maxTagKeyLength   = 1024
+	_maxTagValueLength = 1024
 )
 
 type executor struct {
@@ -80,17 +83,6 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 	}
 	if err := validateTags(newHeartbeat.Tags); err != nil {
 		return nil, types.BadRequestError{Message: fmt.Sprintf("invalid tags: %s", err)}
-	}
-
-	// Host metadata and tags are stable for an executor. RecordHeartbeat leaves
-	// nil values untouched, so omit the ones that are already stored.
-	if stored := executorState.Heartbeat; stored != nil {
-		if stored.Hostname() == newHeartbeat.Hostname() {
-			newHeartbeat.HostMetadata = nil
-		}
-		if maps.Equal(stored.Tags, newHeartbeat.Tags) {
-			newHeartbeat.Tags = nil
-		}
 	}
 
 	err = h.storage.RecordHeartbeat(ctx, request.Namespace, request.ExecutorID, newHeartbeat)
@@ -224,7 +216,17 @@ func validateMetadata(metadata map[string]string) error {
 }
 
 func validateTags(tags map[string]string) error {
+	if len(tags) > _maxTags {
+		return fmt.Errorf("heartbeat has %d tags, which exceeds the maximum of %d", len(tags), _maxTags)
+	}
+
 	for key, value := range tags {
+		if len(key) > _maxTagKeyLength {
+			return fmt.Errorf("a tag key has length %d, which exceeds the maximum of %d", len(key), _maxTagKeyLength)
+		}
+		if len(value) > _maxTagValueLength {
+			return fmt.Errorf("tag %q has a value of length %d, which exceeds the maximum of %d", key, len(value), _maxTagValueLength)
+		}
 		if key == "" || value == "" {
 			return fmt.Errorf("tag %q=%q: keys and values must not be empty", key, value)
 		}

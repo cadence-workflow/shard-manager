@@ -127,6 +127,23 @@ func (c *Cluster) WaitForAllShardsRunning(t *testing.T, executors ...*Executor) 
 	}, waitTimeout, pollInterval)
 }
 
+// WaitForNamespaceStateNewerThan waits until GetNamespaceStateIfNewer returns a state newer than revision.
+func (c *Cluster) WaitForNamespaceStateNewerThan(t *testing.T, revision int64) *types.WatchNamespaceStateResponse {
+	t.Helper()
+
+	var state *types.WatchNamespaceStateResponse
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		resp, err := c.API.GetNamespaceStateIfNewer(context.Background(), &types.GetNamespaceStateIfNewerRequest{
+			Namespace:          c.Namespace,
+			AssignmentRevision: revision,
+		})
+		if assert.NoError(collect, err) && assert.NotNil(collect, resp.State) {
+			state = resp.State
+		}
+	}, waitTimeout, pollInterval)
+	return state
+}
+
 // DrainHost drains a host the way an operator does, so its executors stop being assigned shards.
 func (c *Cluster) DrainHost(t *testing.T, hostname string) {
 	t.Helper()

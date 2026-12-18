@@ -33,7 +33,7 @@ func TestExecutorValueEncoderRoundTrip(t *testing.T) {
 	statistics := map[string]store.ShardStatistics{
 		"shard-1": {SmoothedLoad: shardLoad, LastUpdateTime: lastUpdated, LastMoveTime: lastUpdated},
 	}
-	tags := map[string]string{"zone": "ny51", "region": "ny"}
+	tags := map[string][]string{"tag-key": {"tag-value-1", "tag-value-2"}, "zone": {"ny51"}}
 
 	tests := map[string]struct {
 		compression string
@@ -84,9 +84,12 @@ func TestExecutorValueEncoderRoundTrip(t *testing.T) {
 }
 
 func TestEncodeTagsIsDeterministic(t *testing.T) {
-	tags := make(map[string]string)
+	tags := make(map[string][]string)
+	reordered := make(map[string][]string)
 	for i := range 32 {
-		tags[fmt.Sprintf("key-%d", i)] = fmt.Sprintf("value-%d", i)
+		key := fmt.Sprintf("key-%d", i)
+		tags[key] = []string{"value-a", "value-b"}
+		reordered[key] = []string{"value-b", "value-a"}
 	}
 
 	for _, encoding := range []Encoding{EncodingJSON, EncodingProtobuf} {
@@ -96,7 +99,7 @@ func TestEncodeTagsIsDeterministic(t *testing.T) {
 		want, err := encoder.EncodeTags(tags)
 		require.NoError(t, err)
 		for range 20 {
-			got, err := encoder.EncodeTags(tags)
+			got, err := encoder.EncodeTags(reordered)
 			require.NoError(t, err)
 			require.Equal(t, want, got, "encoding %d", encoding)
 		}
@@ -117,7 +120,7 @@ func TestJSONValuesNeverStartWithProtobufMarker(t *testing.T) {
 	require.NoError(t, err)
 	encodedStatistics, err := encoder.EncodeShardStatistics(map[string]store.ShardStatistics{})
 	require.NoError(t, err)
-	encodedTags, err := encoder.EncodeTags(map[string]string{})
+	encodedTags, err := encoder.EncodeTags(map[string][]string{})
 	require.NoError(t, err)
 
 	for _, encoded := range [][]byte{encodedStatus, encodedReportedShards, encodedAssignedState, encodedStatistics, encodedTags} {

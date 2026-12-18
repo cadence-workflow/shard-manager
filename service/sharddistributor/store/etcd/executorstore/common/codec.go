@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/gogo/protobuf/proto"
 
@@ -106,9 +107,10 @@ func (e *ExecutorValueEncoder) EncodeShardStatistics(statistics map[string]store
 	}
 }
 
-// EncodeTags encodes a tags value. The same tags always encode to the same bytes, so a
-// stored value can be compared with a new one.
-func (e *ExecutorValueEncoder) EncodeTags(tags map[string]string) ([]byte, error) {
+// EncodeTags encodes a tags value with each tag's values sorted. The same tags always encode
+// to the same bytes, so a stored value can be compared with a new one.
+func (e *ExecutorValueEncoder) EncodeTags(tags map[string][]string) ([]byte, error) {
+	tags = sortTagValues(tags)
 	switch e.encoding {
 	case EncodingJSON:
 		return e.encodeJSON(tags)
@@ -234,7 +236,7 @@ func DecodeShardStatistics(value []byte) (map[string]store.ShardStatistics, erro
 }
 
 // DecodeTags decodes a tags value in either encoding.
-func DecodeTags(value []byte) (map[string]string, error) {
+func DecodeTags(value []byte) (map[string][]string, error) {
 	data, isProtobuf, err := decompressValue(value)
 	if err != nil {
 		return nil, err
@@ -248,7 +250,7 @@ func DecodeTags(value []byte) (map[string]string, error) {
 		return etcdtypes.TagsFromProto(&stored), nil
 	}
 
-	var tags map[string]string
+	var tags map[string][]string
 	if err := json.Unmarshal(data, &tags); err != nil {
 		return nil, fmt.Errorf("unmarshal json: %w", err)
 	}
@@ -266,6 +268,15 @@ func decompressValue(value []byte) ([]byte, bool, error) {
 		return data[1:], true, nil
 	}
 	return data, false, nil
+}
+
+// sortTagValues returns a copy of tags with each tag's values sorted.
+func sortTagValues(tags map[string][]string) map[string][]string {
+	sorted := make(map[string][]string, len(tags))
+	for key, values := range tags {
+		sorted[key] = slices.Sorted(slices.Values(values))
+	}
+	return sorted
 }
 
 func validateEncoding(encoding Encoding) error {

@@ -117,7 +117,7 @@ func FromShardDistributorExecutorHeartbeatRequest(t *types.ExecutorHeartbeatRequ
 		RangeLoadReports:   rangeLoadReports,
 		Metadata:           t.GetMetadata(),
 		HostMetadata:       fromShardDistributorHostMetadata(t.GetHostMetadata()),
-		Tags:               t.GetTags(),
+		Tags:               fromShardDistributorTags(t.GetTags()),
 	}
 }
 
@@ -138,8 +138,30 @@ func ToShardDistributorExecutorHeartbeatRequest(t *sharddistributorv1.HeartbeatR
 		RangeLoadReports:   rangeLoadReports,
 		Metadata:           t.GetMetadata(),
 		HostMetadata:       toShardDistributorHostMetadata(t.GetHostMetadata()),
-		Tags:               t.GetTags(),
+		Tags:               toShardDistributorTags(t.GetTags()),
 	}
+}
+
+func fromShardDistributorTags(t map[string][]string) map[string]*sharddistributorv1.TagValues {
+	if t == nil {
+		return nil
+	}
+	tags := make(map[string]*sharddistributorv1.TagValues, len(t))
+	for key, values := range t {
+		tags[key] = &sharddistributorv1.TagValues{Values: values}
+	}
+	return tags
+}
+
+func toShardDistributorTags(t map[string]*sharddistributorv1.TagValues) map[string][]string {
+	if t == nil {
+		return nil
+	}
+	tags := make(map[string][]string, len(t))
+	for key, values := range t {
+		tags[key] = values.GetValues()
+	}
+	return tags
 }
 
 func fromShardDistributorHostMetadata(t *types.HostMetadata) *sharddistributorv1.HostMetadata {

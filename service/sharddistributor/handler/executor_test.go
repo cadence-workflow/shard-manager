@@ -45,7 +45,7 @@ func TestHeartbeat(t *testing.T) {
 			HostMetadata: &types.HostMetadata{
 				HostName: "host-name",
 			},
-			Tags: map[string]string{"zone": "zone-1"},
+			Tags: map[string][]string{"zone": {"zone-1"}},
 		}
 
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{}, store.ErrExecutorNotFound)
@@ -53,7 +53,7 @@ func TestHeartbeat(t *testing.T) {
 			LastHeartbeat: now,
 			Status:        types.ExecutorStatusACTIVE,
 			HostMetadata:  &types.HostMetadata{HostName: "host-name"},
-			Tags:          map[string]string{"zone": "zone-1"},
+			Tags:          map[string][]string{"zone": {"zone-1"}},
 		})
 		_, err := handler.Heartbeat(ctx, req)
 		require.NoError(t, err)
@@ -354,27 +354,27 @@ func TestHeartbeat(t *testing.T) {
 			Namespace:  namespace,
 			ExecutorID: executorID,
 			Status:     types.ExecutorStatusACTIVE,
-			Tags:       map[string]string{"zone": "zone/1"},
+			Tags:       map[string][]string{"zone": {"zone/1"}},
 		}
 
 		mockStore.EXPECT().GetExecutorState(gomock.Any(), namespace, executorID).Return(store.ExecutorState{}, store.ErrExecutorNotFound)
 
 		_, err := handler.Heartbeat(ctx, req)
-		require.Equal(t, types.BadRequestError{Message: `invalid tags: tag "zone"="zone/1": keys and values must not contain '/'`}, err)
+		require.Equal(t, types.BadRequestError{Message: `invalid tags: tag "zone": value "zone/1" must not contain '/'`}, err)
 	})
 }
 
 func TestValidateTags(t *testing.T) {
-	tooManyTags := make(map[string]string, _maxTags+1)
-	for i := range _maxTags + 1 {
-		tooManyTags[fmt.Sprintf("key-%d", i)] = "value"
+	tooManyValues := make([]string, _maxTagValues+1)
+	for i := range tooManyValues {
+		tooManyValues[i] = fmt.Sprintf("value-%d", i)
 	}
 	longKey := strings.Repeat("k", _maxTagKeyLength+1)
 	longValue := strings.Repeat("v", _maxTagValueLength+1)
 
 	tests := []struct {
 		name    string
-		tags    map[string]string
+		tags    map[string][]string
 		wantErr string
 	}{
 		{
@@ -383,47 +383,52 @@ func TestValidateTags(t *testing.T) {
 		},
 		{
 			name: "when tags are valid, it accepts them",
-			tags: map[string]string{"zone": "ny51"},
+			tags: map[string][]string{"tag-key": {"tag-value-1", "tag-value-2"}, "zone": {"ny51"}},
 		},
 		{
-			name:    "when a key is empty, it rejects them",
-			tags:    map[string]string{"": "zone-1"},
-			wantErr: `tag ""="zone-1": keys and values must not be empty`,
-		},
-		{
-			name:    "when a value is empty, it rejects them",
-			tags:    map[string]string{"zone": ""},
-			wantErr: `tag "zone"="": keys and values must not be empty`,
-		},
-		{
-			name:    "when a key contains a path separator, it rejects them",
-			tags:    map[string]string{"zone/name": "zone-1"},
-			wantErr: `tag "zone/name"="zone-1": keys and values must not contain '/'`,
-		},
-		{
-			name:    "when a value contains a path separator, it rejects them",
-			tags:    map[string]string{"zone": "zone/1"},
-			wantErr: `tag "zone"="zone/1": keys and values must not contain '/'`,
-		},
-		{
-			name:    "when there are too many tags, it rejects them",
-			tags:    tooManyTags,
-			wantErr: fmt.Sprintf("heartbeat has %d tags, which exceeds the maximum of %d", _maxTags+1, _maxTags),
+			name:    "when there are too many values across tags, it rejects them",
+			tags:    map[string][]string{"zone": tooManyValues[:_maxTagValues], "region": tooManyValues[_maxTagValues:]},
+			wantErr: fmt.Sprintf("heartbeat has %d tag values, which exceeds the maximum of %d", _maxTagValues+1, _maxTagValues),
 		},
 		{
 			name:    "when a key is too long, it rejects them",
-			tags:    map[string]string{longKey: "ny51"},
+			tags:    map[string][]string{longKey: {"ny51"}},
 			wantErr: fmt.Sprintf("a tag key has length %d, which exceeds the maximum of %d", len(longKey), _maxTagKeyLength),
 		},
 		{
-			name:    "when a value is too long, it rejects them",
-			tags:    map[string]string{"zone": longValue},
-			wantErr: fmt.Sprintf("tag %q has a value of length %d, which exceeds the maximum of %d", "zone", len(longValue), _maxTagValueLength),
+			name:    "when a key is empty, it rejects them",
+			tags:    map[string][]string{"": {"ny51"}},
+			wantErr: `tag "": keys must not be empty`,
+		},
+		{
+			name:    "when a key contains a path separator, it rejects them",
+			tags:    map[string][]string{"zone/name": {"ny51"}},
+			wantErr: `tag "zone/name": keys must not contain '/' or '='`,
 		},
 		{
 			name:    "when a key contains '=', it rejects them",
-			tags:    map[string]string{"zone=a": "zone-1"},
-			wantErr: `tag "zone=a"="zone-1": keys must not contain '='`,
+			tags:    map[string][]string{"zone=a": {"ny51"}},
+			wantErr: `tag "zone=a": keys must not contain '/' or '='`,
+		},
+		{
+			name:    "when a tag has no values, it rejects them",
+			tags:    map[string][]string{"zone": {}},
+			wantErr: `tag "zone": must have at least one value`,
+		},
+		{
+			name:    "when a value is too long, it rejects them",
+			tags:    map[string][]string{"tag-key": {"tag-value-1", longValue}},
+			wantErr: fmt.Sprintf(`tag "tag-key": a value has length %d, which exceeds the maximum of %d`, len(longValue), _maxTagValueLength),
+		},
+		{
+			name:    "when a value is empty, it rejects them",
+			tags:    map[string][]string{"tag-key": {"tag-value-1", ""}},
+			wantErr: `tag "tag-key": values must not be empty`,
+		},
+		{
+			name:    "when a value contains a path separator, it rejects them",
+			tags:    map[string][]string{"tag-key": {"tag-value-1", "tag/value"}},
+			wantErr: `tag "tag-key": value "tag/value" must not contain '/'`,
 		},
 	}
 

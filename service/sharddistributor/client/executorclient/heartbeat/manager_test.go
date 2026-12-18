@@ -176,7 +176,7 @@ func TestManager_SendsHostMetadataAndTags(t *testing.T) {
 	mockState.EXPECT().GetShardStatusReports().Return(nil)
 	mockState.EXPECT().GetMetadata().Return(nil)
 
-	tags := map[string]string{"zone": "zone-1"}
+	tags := map[string][]string{"zone": {"zone-1"}}
 	m := NewManager(
 		mockClient,
 		"test-namespace",
@@ -187,12 +187,12 @@ func TestManager_SendsHostMetadataAndTags(t *testing.T) {
 		tally.NoopScope,
 		time.Second,
 	)
-	tags["zone"] = "zone-2"
+	tags["zone"][0] = "zone-2"
 
 	_, err := m.Heartbeat(context.Background(), "")
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.NotNil(t, got.HostMetadata)
 	assert.Equal(t, "host-name", got.HostMetadata.HostName)
-	assert.Equal(t, map[string]string{"zone": "zone-1"}, got.Tags)
+	assert.Equal(t, map[string][]string{"zone": {"zone-1"}}, got.Tags)
 }

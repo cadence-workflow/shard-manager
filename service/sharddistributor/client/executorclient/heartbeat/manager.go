@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/uber-go/tally"
@@ -38,7 +39,7 @@ type Manager struct {
 	namespace   string
 	executorID  string
 	hostName    string
-	tags        map[string]string
+	tags        map[string][]string
 	state       StateProvider
 	hostMetrics tally.Scope
 	sf          singleflight.Group
@@ -53,7 +54,7 @@ func NewManager(
 	namespace string,
 	executorID string,
 	hostName string,
-	tags map[string]string,
+	tags map[string][]string,
 	state StateProvider,
 	hostMetrics tally.Scope,
 	heartbeatInterval time.Duration,
@@ -63,7 +64,7 @@ func NewManager(
 		namespace:              namespace,
 		executorID:             executorID,
 		hostName:               hostName,
-		tags:                   maps.Clone(tags),
+		tags:                   cloneTags(tags),
 		state:                  state,
 		hostMetrics:            hostMetrics,
 		activeHeartbeatTimeout: max(heartbeatInterval, minActiveHeartbeatTimeout),
@@ -145,4 +146,12 @@ func (m *Manager) sendRPC(ctx context.Context, status types.ExecutorStatus) (map
 	}
 
 	return response.ShardAssignments, nil
+}
+
+func cloneTags(tags map[string][]string) map[string][]string {
+	cloned := maps.Clone(tags)
+	for key, values := range cloned {
+		cloned[key] = slices.Clone(values)
+	}
+	return cloned
 }

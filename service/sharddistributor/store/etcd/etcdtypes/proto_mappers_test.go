@@ -289,10 +289,10 @@ func TestShardStatisticsProtoRoundTrip(t *testing.T) {
 }
 
 func TestTagsProtoRoundTrip(t *testing.T) {
-	tags := map[string]string{"zone": "ny51", "region": "ny"}
+	tags := map[string][]string{"tag-key": {"tag-value-1", "tag-value-2"}, "zone": {"ny51"}}
 
 	value := TagsToProto(tags)
-	assert.Equal(t, []*storev1.Tag{{Key: "region", Value: "ny"}, {Key: "zone", Value: "ny51"}}, value.GetTags())
+	assert.Equal(t, []*storev1.Tag{{Key: "tag-key", Values: []string{"tag-value-1", "tag-value-2"}}, {Key: "zone", Values: []string{"ny51"}}}, value.GetTags())
 
 	decoded := &storev1.TagsValue{}
 	roundTripBytes(t, value, decoded)

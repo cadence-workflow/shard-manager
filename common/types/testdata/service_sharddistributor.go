@@ -43,8 +43,8 @@ var (
 		HostMetadata: &types.HostMetadata{
 			HostName: "host-name",
 		},
-		Tags: map[string]string{
-			"zone": "zone-1",
+		Tags: map[string][]string{
+			"tag-key": {"tag-value-1", "tag-value-2"},
 		},
 	}
 	namespaceRangeAssignments = []*types.RangeAssignment{

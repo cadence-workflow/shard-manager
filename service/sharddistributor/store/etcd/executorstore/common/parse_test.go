@@ -92,7 +92,7 @@ func TestParseExecutorKVs(t *testing.T) {
 				},
 				{
 					Key:   []byte(etcdkeys.BuildExecutorKey(prefix, namespace, executorID, etcdkeys.ExecutorTagsKey)),
-					Value: []byte(`{"zone":"zone-1"}`),
+					Value: []byte(`{"tag-key":["tag-value-1","tag-value-2"]}`),
 				},
 			}
 
@@ -115,7 +115,7 @@ func TestParseExecutorKVs(t *testing.T) {
 			assert.Equal(t, statistics, data.Statistics)
 			require.NotNil(t, data.HostMetadata)
 			assert.Equal(t, "host-name", data.HostMetadata.HostName)
-			assert.Equal(t, map[string]string{"zone": "zone-1"}, data.Tags)
+			assert.Equal(t, map[string][]string{"tag-key": {"tag-value-1", "tag-value-2"}}, data.Tags)
 		})
 	}
 }

@@ -2,9 +2,8 @@ package integrationtest
 
 import (
 	"context"
-	"testing"
-
 	"slices"
+	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -79,11 +79,12 @@ func (mr *MockStoreMockRecorder) AssignRanges(ctx, namespace, request, guard any
 }
 
 // AssignShards mocks base method.
-func (m *MockStore) AssignShards(ctx context.Context, namespace string, request AssignShardsRequest, guard GuardFunc) error {
+func (m *MockStore) AssignShards(ctx context.Context, namespace string, request AssignShardsRequest, guard GuardFunc) (int64, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AssignShards", ctx, namespace, request, guard)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // AssignShards indicates an expected call of AssignShards.

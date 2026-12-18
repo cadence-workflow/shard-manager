@@ -385,7 +385,7 @@ func TestGetExecutorState(t *testing.T) {
 			},
 		},
 	}
-	require.NoError(t, executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{
+	require.NoError(t, assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{
 		ShardAssignments: assignState,
 	}, store.NopGuard()))
 
@@ -422,7 +422,7 @@ func TestGetState(t *testing.T) {
 	// Setup: Record heartbeats and assign shards.
 	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID1, store.HeartbeatState{Status: types.ExecutorStatusACTIVE}))
 	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, executorID2, store.HeartbeatState{Status: types.ExecutorStatusDRAINING}))
-	require.NoError(t, executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{
+	require.NoError(t, assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{
 		ShardAssignments: map[string]store.AssignedState{
 			executorID1: {AssignedShards: map[string]*types.ShardAssignment{shardID1: {}}},
 			executorID2: {AssignedShards: map[string]*types.ShardAssignment{shardID2: {}}},
@@ -472,7 +472,7 @@ func TestGetAssignmentState(t *testing.T) {
 		Metadata: map[string]string{"hostname": "host-1"},
 	}))
 	require.NoError(t, executorStore.RecordHeartbeat(ctx, tc.Namespace, heartbeatOnlyID, store.HeartbeatState{Status: types.ExecutorStatusACTIVE}))
-	require.NoError(t, executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{
+	require.NoError(t, assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{
 		ShardAssignments: map[string]store.AssignedState{
 			assignedID: {AssignedShards: map[string]*types.ShardAssignment{"shard-1": {}}},
 		},
@@ -545,7 +545,7 @@ func TestReadsJSONAndProtobufValues(t *testing.T) {
 				},
 			},
 		}
-		err = writer.AssignShards(ctx, tc.Namespace, assignment, store.NopGuard())
+		err = assignShardsAtStoredRevision(ctx, t, writer, tc.Namespace, assignment, store.NopGuard())
 		require.NoError(t, err)
 
 		executorState, err := writer.GetExecutorState(ctx, tc.Namespace, executorID)
@@ -611,7 +611,7 @@ func TestAssignmentRevision(t *testing.T) {
 		{
 			name: "assign shards",
 			write: func() error {
-				return executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{
+				return assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{
 					ShardAssignments: map[string]store.AssignedState{
 						executorID: {AssignedShards: map[string]*types.ShardAssignment{"shard-1": {}}},
 					},
@@ -794,7 +794,7 @@ func TestAssignShards(t *testing.T) {
 			},
 			ExecutorsToDelete: []string{deletedExecutorID},
 		}
-		err := executorStore.AssignShards(ctx, tc.Namespace, request, store.NopGuard())
+		err := assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, request, store.NopGuard())
 		require.NoError(t, err)
 
 		state, err := executorStore.GetState(ctx, tc.Namespace)
@@ -815,7 +815,7 @@ func TestAssignShards(t *testing.T) {
 				keptExecutorID: {AssignedShards: map[string]*types.ShardAssignment{"shard-2": {}}},
 			},
 		}
-		err := executorStore.AssignShards(ctx, tc.Namespace, request, store.NopGuard())
+		err := assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, request, store.NopGuard())
 		require.NoError(t, err)
 
 		state, err := executorStore.GetState(ctx, tc.Namespace)
@@ -832,7 +832,7 @@ func TestAssignShards(t *testing.T) {
 		stateBefore, err := executorStore.GetState(ctx, tc.Namespace)
 		require.NoError(t, err)
 
-		err = executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{}, store.NopGuard())
+		err = assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{}, store.NopGuard())
 		require.NoError(t, err)
 
 		stateAfter, err := executorStore.GetState(ctx, tc.Namespace)
@@ -865,7 +865,7 @@ func TestAssignShardsTxnLimit(t *testing.T) {
 			ShardAssignments:  assignments,
 			ExecutorsToDelete: deletedExecutorIDs,
 		}
-		err := executorStore.AssignShards(ctx, tc.Namespace, request, store.NopGuard())
+		err := assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, request, store.NopGuard())
 		require.NoError(t, err)
 
 		state, err := executorStore.GetState(ctx, tc.Namespace)
@@ -894,12 +894,64 @@ func TestAssignShardsTxnLimit(t *testing.T) {
 		stateBefore, err := executorStore.GetState(ctx, tc.Namespace)
 		require.NoError(t, err)
 
-		err = executorStore.AssignShards(ctx, tc.Namespace, request, store.NopGuard())
+		err = assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, request, store.NopGuard())
 		require.ErrorIs(t, err, store.ErrTooManyAssignmentChanges)
 
 		stateAfter, err := executorStore.GetState(ctx, tc.Namespace)
 		require.NoError(t, err)
 		assert.Equal(t, stateBefore.AssignmentRevision, stateAfter.AssignmentRevision, "a rejected request should not write anything")
+		assert.Equal(t, stateBefore.ShardAssignments, stateAfter.ShardAssignments)
+	})
+}
+
+func TestAssignShardsExpectedAssignmentRevision(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	executorID := "exec-1"
+	requestWithShard := func(shardID string, expectedAssignmentRevision int64) store.AssignShardsRequest {
+		return store.AssignShardsRequest{
+			ShardAssignments: map[string]store.AssignedState{
+				executorID: {AssignedShards: map[string]*types.ShardAssignment{shardID: {}}},
+			},
+			ExpectedAssignmentRevision: expectedAssignmentRevision,
+		}
+	}
+
+	t.Run("when the stored revision is the expected one, it writes and returns the new revision", func(t *testing.T) {
+		tc := testhelper.SetupStoreTestCluster(t)
+		executorStore := createStore(t, tc)
+		stateBefore, err := executorStore.GetState(ctx, tc.Namespace)
+		require.NoError(t, err)
+
+		revisionAfterFirstWrite, err := executorStore.AssignShards(ctx, tc.Namespace, requestWithShard("shard-1", stateBefore.AssignmentRevision), store.NopGuard())
+		require.NoError(t, err)
+		revisionAfterSecondWrite, err := executorStore.AssignShards(ctx, tc.Namespace, requestWithShard("shard-2", revisionAfterFirstWrite), store.NopGuard())
+		require.NoError(t, err)
+
+		stateAfter, err := executorStore.GetState(ctx, tc.Namespace)
+		require.NoError(t, err)
+		assert.Equal(t, revisionAfterSecondWrite, stateAfter.AssignmentRevision)
+		assert.Contains(t, stateAfter.ShardAssignments[executorID].AssignedShards, "shard-2")
+	})
+
+	t.Run("when the assignments changed since the expected revision, it rejects the write and writes nothing", func(t *testing.T) {
+		tc := testhelper.SetupStoreTestCluster(t)
+		executorStore := createStore(t, tc)
+		staleState, err := executorStore.GetState(ctx, tc.Namespace)
+		require.NoError(t, err)
+		_, err = executorStore.AssignShards(ctx, tc.Namespace, requestWithShard("shard-1", staleState.AssignmentRevision), store.NopGuard())
+		require.NoError(t, err)
+		stateBefore, err := executorStore.GetState(ctx, tc.Namespace)
+		require.NoError(t, err)
+
+		_, err = executorStore.AssignShards(ctx, tc.Namespace, requestWithShard("shard-2", staleState.AssignmentRevision), store.NopGuard())
+
+		require.ErrorIs(t, err, store.ErrVersionConflict)
+		assert.ErrorContains(t, err, "assignments changed")
+		stateAfter, err := executorStore.GetState(ctx, tc.Namespace)
+		require.NoError(t, err)
+		assert.Equal(t, stateBefore.AssignmentRevision, stateAfter.AssignmentRevision)
 		assert.Equal(t, stateBefore.ShardAssignments, stateAfter.ShardAssignments)
 	})
 }
@@ -932,7 +984,7 @@ func TestGuardedOperations(t *testing.T) {
 
 	// 3. Use the valid guard to assign shards - should succeed
 	assignState := map[string]store.AssignedState{"exec-1": {}}
-	err = executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{ShardAssignments: assignState}, validGuard)
+	err = assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{ShardAssignments: assignState}, validGuard)
 	require.NoError(t, err, "Assigning shards with a valid leader guard should succeed")
 
 	// 4. First node resigns, second node becomes leader
@@ -941,7 +993,7 @@ func TestGuardedOperations(t *testing.T) {
 	require.NoError(t, err)
 
 	// 5. Use the now-invalid guard from the first leader - should fail
-	err = executorStore.AssignShards(ctx, tc.Namespace, store.AssignShardsRequest{ShardAssignments: assignState}, validGuard)
+	err = assignShardsAtStoredRevision(ctx, t, executorStore, tc.Namespace, store.AssignShardsRequest{ShardAssignments: assignState}, validGuard)
 	require.ErrorIs(t, err, store.ErrVersionConflict, "Assigning shards with a stale leader guard should fail")
 
 	// 6. Use the NopGuard to delete an executor - should succeed
@@ -1173,10 +1225,29 @@ func assignShardForTest(ctx context.Context, t *testing.T, executorStore *execut
 	assignedState.LastUpdated = executorStore.timeSource.Now().UTC()
 
 	request := store.AssignShardsRequest{
-		ShardAssignments: map[string]store.AssignedState{executorID: assignedState},
+		ShardAssignments:           map[string]store.AssignedState{executorID: assignedState},
+		ExpectedAssignmentRevision: namespaceState.AssignmentRevision,
 	}
-	err = executorStore.AssignShards(ctx, namespace, request, store.NopGuard())
+	_, err = executorStore.AssignShards(ctx, namespace, request, store.NopGuard())
 	require.NoError(t, err)
+}
+
+func assignShardsAtStoredRevision(
+	ctx context.Context,
+	t *testing.T,
+	executorStore *executorStoreImpl,
+	namespace string,
+	request store.AssignShardsRequest,
+	guard store.GuardFunc,
+) error {
+	t.Helper()
+
+	assignmentState, err := executorStore.GetAssignmentState(ctx, namespace)
+	require.NoError(t, err)
+
+	request.ExpectedAssignmentRevision = assignmentState.AssignmentRevision
+	_, err = executorStore.AssignShards(ctx, namespace, request, guard)
+	return err
 }
 
 func recordHeartbeats(ctx context.Context, t *testing.T, executorStore *executorStoreImpl, namespace string, executorIDs ...string) {

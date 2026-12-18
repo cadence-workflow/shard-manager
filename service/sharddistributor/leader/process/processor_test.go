@@ -159,13 +159,13 @@ func TestRebalanceShards_InitialDistribution(t *testing.T) {
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{Executors: state}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments, 2)
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, 1)
 			assert.Len(t, request.ShardAssignments["exec-2"].AssignedShards, 1)
 			assert.Lenf(t, request.ShardAssignments["exec-1"].ShardHandoverStats, 0, "no handover stats should be present on initial assignment")
 			assert.Lenf(t, request.ShardAssignments["exec-2"].ShardHandoverStats, 0, "no handover stats should be present on initial assignment")
-			return nil
+			return 0, nil
 		},
 	)
 
@@ -190,9 +190,9 @@ func TestRebalanceShards_AssignShardsUsesElectionGuard(t *testing.T) {
 		return nil, errNotLeader
 	}))
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, _ store.AssignShardsRequest, guard store.GuardFunc) error {
+		func(_ context.Context, _ string, _ store.AssignShardsRequest, guard store.GuardFunc) (int64, error) {
 			_, err := guard(nil)
-			return err
+			return 0, err
 		},
 	)
 
@@ -224,13 +224,13 @@ func TestRebalanceShards_ExecutorRemoved(t *testing.T) {
 		Executors: heartbeats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, 2)
 			require.Contains(t, request.ShardAssignments, "exec-2", "the draining executor's emptied assignment has to be written out")
 			assert.Len(t, request.ShardAssignments["exec-2"].AssignedShards, 0)
 			assert.Lenf(t, request.ShardAssignments["exec-1"].ShardHandoverStats, 2, "both shards move from the draining executor in the snapshot")
 			assert.Lenf(t, request.ShardAssignments["exec-2"].ShardHandoverStats, 0, "no handover stats should be present for drained executor")
-			return nil
+			return 0, nil
 		},
 	)
 
@@ -287,14 +287,14 @@ func TestRebalanceShards_ClearsAssignmentOfLiveNonAssignableExecutor(t *testing.
 			}, nil)
 			mocks.election.EXPECT().Guard().Return(store.NopGuard())
 			mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+				func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 					assert.Len(t, request.ShardAssignments[healthy].AssignedShards, 2)
 
 					require.Contains(t, request.ShardAssignments, nonAssignable, "the emptied assignment has to be written out")
 					emptied := request.ShardAssignments[nonAssignable]
 					assert.Empty(t, emptied.AssignedShards, "the executor must stop being told to serve its old shards")
 					assert.Empty(t, request.ExecutorsToDelete, "a heartbeating executor is not stale")
-					return nil
+					return 0, nil
 				},
 			)
 
@@ -332,12 +332,12 @@ func TestRebalanceShards_ExecutorStale(t *testing.T) {
 		Executors: heartbeats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments, 1)
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, 2)
 			assert.Len(t, request.ShardAssignments["exec-1"].ShardHandoverStats, 1, "only shard 1 should have handover stats")
 			assert.Equal(t, []string{"exec-2"}, request.ExecutorsToDelete)
-			return nil
+			return 0, nil
 		},
 	)
 
@@ -356,9 +356,12 @@ func TestRebalanceShards_WritesChangesOverStoreLimitInSeveralWrites(t *testing.T
 		"exec-2":     {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
 		"exec-stale": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now.Add(-2 * time.Second)},
 	}
+	storedAssignmentRevision := int64(7)
+	revisionAfterFirstWrite := int64(12)
 	mocks.store.EXPECT().GetState(gomock.Any(), mocks.cfg.Name).Return(&store.NamespaceState{
 		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignmentsFor("exec-stale", "0", "1"),
+			ShardAssignments:   assignmentsFor("exec-stale", "0", "1"),
+			AssignmentRevision: storedAssignmentRevision,
 		},
 		Executors: heartbeats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard()).Times(2)
@@ -373,22 +376,24 @@ func TestRebalanceShards_WritesChangesOverStoreLimitInSeveralWrites(t *testing.T
 	}
 	gomock.InOrder(
 		mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 				// Moving one shard takes both executors the limit allows, so the stale executor keeps the other.
 				require.Len(t, request.ShardAssignments, 2)
 				assert.Len(t, request.ShardAssignments["exec-stale"].AssignedShards, 1)
 				assert.Empty(t, request.ExecutorsToDelete, "the stale executor still holds a shard")
+				assert.Equal(t, storedAssignmentRevision, request.ExpectedAssignmentRevision)
 				recordOwners(request)
-				return nil
+				return revisionAfterFirstWrite, nil
 			},
 		),
 		mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+			func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 				// The second write moves the other shard and deletes the stale executor it empties.
 				require.Len(t, request.ShardAssignments, 1)
 				assert.Equal(t, []string{"exec-stale"}, request.ExecutorsToDelete)
+				assert.Equal(t, revisionAfterFirstWrite, request.ExpectedAssignmentRevision, "the second write should expect the revision the first one left")
 				recordOwners(request)
-				return nil
+				return 0, nil
 			},
 		),
 	)
@@ -420,7 +425,7 @@ func TestRebalanceShards_StopsAtFailedWrite(t *testing.T) {
 
 	// The term ends before the first write, so its guard fails and the second step is not written.
 	errTermEnded := errors.New("term ended")
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(errTermEnded)
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(int64(0), errTermEnded)
 
 	err := processor.rebalance(context.Background())
 	assert.ErrorIs(t, err, errTermEnded)
@@ -713,7 +718,7 @@ func TestRebalance_StoreErrors(t *testing.T) {
 		Executors: map[string]store.HeartbeatState{"e": {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now}},
 	}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
-	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(expectedErr)
+	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).Return(int64(0), expectedErr)
 	err = processor.rebalance(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), expectedErr.Error())
@@ -797,9 +802,9 @@ func TestRebalanceShards_DrainedShardsAreDroppedFromExecutors(t *testing.T) {
 
 	var request store.AssignShardsRequest
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, req store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, req store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			request = req
-			return nil
+			return 0, nil
 		})
 
 	// Triggering rebalance to reassign the shards
@@ -857,9 +862,9 @@ func TestRebalanceShards_WithUnassignedShards(t *testing.T) {
 		Executors: heartbeats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, 2, "Both shards should now be assigned to exec-1")
-			return nil
+			return 0, nil
 		},
 	)
 
@@ -903,10 +908,10 @@ func TestRebalanceShards_AppliesNaiveLoadBalancingPlan(t *testing.T) {
 		Executors: heartbeats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, 2)
 			assert.Len(t, request.ShardAssignments["exec-2"].AssignedShards, 1)
-			return nil
+			return 0, nil
 		},
 	)
 
@@ -975,10 +980,10 @@ func TestRebalanceShards_AppliesGreedyLoadBalancingPlan(t *testing.T) {
 		ShardStats: shardStats}, nil)
 	mocks.election.EXPECT().Guard().Return(store.NopGuard())
 	mocks.store.EXPECT().AssignShards(gomock.Any(), mocks.cfg.Name, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) error {
+		func(_ context.Context, _ string, request store.AssignShardsRequest, _ store.GuardFunc) (int64, error) {
 			assert.Len(t, request.ShardAssignments["exec-1"].AssignedShards, initialShardsPerExecutor-expectedMovedShards)
 			assert.Len(t, request.ShardAssignments["exec-2"].AssignedShards, initialShardsPerExecutor+expectedMovedShards)
-			return nil
+			return 0, nil
 		},
 	)
 	mocks.store.EXPECT().RecordShardStatisticsBatch(gomock.Any(), mocks.cfg.Name, gomock.Any()).DoAndReturn(

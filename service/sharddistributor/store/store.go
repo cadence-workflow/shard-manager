@@ -53,6 +53,8 @@ type AssignShardsRequest struct {
 	ShardAssignments map[string]AssignedState
 	// ExecutorsToDelete are deleted with everything stored for them.
 	ExecutorsToDelete []string
+	// ExpectedAssignmentRevision is the AssignmentRevision of the state the request was computed from.
+	ExpectedAssignmentRevision int64
 }
 
 type Store interface {
@@ -70,8 +72,10 @@ type Store interface {
 	// AssignShards assigns multiple shards to executors within a namespace and
 	// deletes specified executors.
 	// The operation is atomic and guarded by the provided GuardFunc.
+	// It returns the assignment revision after the write. It returns ErrVersionConflict and writes nothing
+	// when the stored assignment revision is not the request's ExpectedAssignmentRevision.
 	// It returns ErrTooManyAssignmentChanges for a request with more executors than MaxAssignShardsExecutors.
-	AssignShards(ctx context.Context, namespace string, request AssignShardsRequest, guard GuardFunc) error
+	AssignShards(ctx context.Context, namespace string, request AssignShardsRequest, guard GuardFunc) (int64, error)
 
 	// RecordShardStatisticsBatch records complete statistics maps for multiple
 	// executors.

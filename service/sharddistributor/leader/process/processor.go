@@ -473,7 +473,7 @@ func (p *namespaceProcessor) buildAssignShardsRequest(
 		shardsToWrite := step.Distribution.ShardsOf(executorID)
 		handoverStats := p.buildHandoverStats(namespaceState, storedDistribution, executorID, shardsToWrite)
 		assignedStates[executorID] = store.AssignedState{
-			AssignedShards:     assignedShardsOf(step.Distribution, executorID),
+			AssignedShards:     assignedShardsOf(step.Distribution, executorID, namespaceState.ShardAssignments[executorID].AssignedShards),
 			LastUpdated:        assignmentTime,
 			ShardHandoverStats: handoverStats,
 		}
@@ -651,11 +651,20 @@ func findDrainedAssignedShards(namespaceState *store.NamespaceState, assignableE
 }
 
 // assignedShardsOf returns the executor's shards in the distribution as assigned shards, each READY.
-func assignedShardsOf(distribution *assignment.Distribution, executorID string) map[string]*types.ShardAssignment {
+// A shard in storedShards keeps its epoch. A shard new to this executor has no epoch, so the store gives it
+// the revision of this write.
+func assignedShardsOf(
+	distribution *assignment.Distribution,
+	executorID string,
+	storedShards map[string]*types.ShardAssignment,
+) map[string]*types.ShardAssignment {
 	shardIDs := distribution.ShardsOf(executorID)
 	assignedShards := make(map[string]*types.ShardAssignment, len(shardIDs))
 	for _, shardID := range shardIDs {
-		assignedShards[shardID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
+		assignedShards[shardID] = &types.ShardAssignment{
+			Status: types.AssignmentStatusREADY,
+			Epoch:  storedShards[shardID].GetEpoch(),
+		}
 	}
 	return assignedShards
 }

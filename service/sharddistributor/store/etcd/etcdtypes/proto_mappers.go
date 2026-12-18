@@ -70,7 +70,7 @@ func AssignedStateToProto(assignedState *store.AssignedState) (*storev1.Assigned
 		if err != nil {
 			return nil, fmt.Errorf("shard %q: %w", shardID, err)
 		}
-		shards[shardID] = &storev1.AssignedShard{Status: status}
+		shards[shardID] = &storev1.AssignedShard{Status: status, Epoch: assignment.GetEpoch()}
 	}
 
 	handovers := make(map[string]*storev1.ShardHandover, len(assignedState.ShardHandoverStats))
@@ -102,7 +102,7 @@ func AssignedStateFromProto(value *storev1.AssignedStateValue) (*store.AssignedS
 		if err != nil {
 			return nil, fmt.Errorf("shard %q: %w", shardID, err)
 		}
-		assignedShards[shardID] = &types.ShardAssignment{Status: status}
+		assignedShards[shardID] = &types.ShardAssignment{Status: status, Epoch: shard.GetEpoch()}
 	}
 
 	handoverStats := make(map[string]store.ShardHandoverStats, len(value.GetHandovers()))

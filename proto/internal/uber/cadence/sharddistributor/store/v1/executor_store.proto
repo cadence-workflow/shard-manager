@@ -36,6 +36,7 @@ message AssignedStateValue {
 
 message AssignedShard {
   AssignmentStatus status = 1;
+  int64 epoch = 2;
 }
 
 message ShardHandover {

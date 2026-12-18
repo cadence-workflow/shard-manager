@@ -76,25 +76,25 @@ func NewManager(
 // When shardID is non-empty, an optimistic check is performed: if the
 // piggybacked response already contains the shard, it is returned
 // immediately without a second RPC.
-func (m *Manager) Heartbeat(ctx context.Context, shardID string) (map[string]*types.ShardAssignment, error) {
-	assignments, shared, err := m.doHeartbeat(ctx)
+func (m *Manager) Heartbeat(ctx context.Context, shardID string) (*types.ExecutorHeartbeatResponse, error) {
+	response, shared, err := m.doHeartbeat(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	if !shared {
-		return assignments, nil
+		return response, nil
 	}
 
-	if shardID != "" && assignments[shardID] != nil {
-		return assignments, nil
+	if shardID != "" && response.ShardAssignments[shardID] != nil {
+		return response, nil
 	}
 
 	// Since the heartbeat was shared, and we didn't find the shard in the first heartbeat,
 	// the heartbeat might have started _before_ the shard was assigned, so we do another.
 	// We know this was initiated _after_ we got the request, so the shard should be assigned.
-	assignments, _, err = m.doHeartbeat(ctx)
-	return assignments, err
+	response, _, err = m.doHeartbeat(ctx)
+	return response, err
 }
 
 // DrainingHeartbeat sends a one-off draining signal with a built-in timeout.
@@ -106,7 +106,7 @@ func (m *Manager) DrainingHeartbeat() error {
 	return err
 }
 
-func (m *Manager) doHeartbeat(ctx context.Context) (map[string]*types.ShardAssignment, bool, error) {
+func (m *Manager) doHeartbeat(ctx context.Context) (*types.ExecutorHeartbeatResponse, bool, error) {
 	result, err, shared := m.sf.Do("heartbeat", func() (any, error) {
 		// Detach from the winning caller's context so one caller's
 		// cancellation cannot abort the shared RPC for all piggybacking
@@ -120,10 +120,10 @@ func (m *Manager) doHeartbeat(ctx context.Context) (map[string]*types.ShardAssig
 	if err != nil {
 		return nil, shared, err
 	}
-	return result.(map[string]*types.ShardAssignment), shared, nil
+	return result.(*types.ExecutorHeartbeatResponse), shared, nil
 }
 
-func (m *Manager) sendRPC(ctx context.Context, status types.ExecutorStatus) (map[string]*types.ShardAssignment, error) {
+func (m *Manager) sendRPC(ctx context.Context, status types.ExecutorStatus) (*types.ExecutorHeartbeatResponse, error) {
 	reports := m.state.GetShardStatusReports()
 	m.hostMetrics.Gauge(metricsconstants.ShardDistributorExecutorOwnedShards).Update(float64(len(reports)))
 
@@ -144,5 +144,5 @@ func (m *Manager) sendRPC(ctx context.Context, status types.ExecutorStatus) (map
 		return nil, fmt.Errorf("send heartbeat: %w", err)
 	}
 
-	return response.ShardAssignments, nil
+	return response, nil
 }

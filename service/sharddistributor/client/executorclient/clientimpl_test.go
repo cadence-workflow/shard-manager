@@ -22,6 +22,18 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/client/executorclient/syncgeneric"
 )
 
+// lowHalf and highHalf split the hash space at 0x80: key-1 hashes into lowHalf, test-shard-id1 into highHalf.
+var (
+	lowHalf = &types.RangeAssignment{
+		ID:    "range-low",
+		Range: types.Range{LowInclusive: make([]byte, 8), HighExclusive: []byte{0x80, 0, 0, 0, 0, 0, 0, 0}},
+	}
+	highHalf = &types.RangeAssignment{
+		ID:    "range-high",
+		Range: types.Range{LowInclusive: []byte{0x80, 0, 0, 0, 0, 0, 0, 0}},
+	}
+)
+
 // closeDrainObserver is a test helper that implements DrainSignalObserver
 // with close-to-broadcast semantics, matching the real implementation.
 type closeDrainObserver struct {
@@ -213,7 +225,8 @@ func TestHeartbeat(t *testing.T) {
 	executor.managedProcessors.Store("test-shard-id2", newManagedProcessor(shardProcessorMock2, processorStateStarted))
 
 	// Do the call to heartbeat
-	shardAssignments, err := executor.heartbeater.Heartbeat(context.Background(), "")
+	response, err := executor.heartbeater.Heartbeat(context.Background(), "")
+	shardAssignments := response.GetShardAssignments()
 
 	// Assert that we now have 3 shards in the assignment
 	assert.NoError(t, err)
@@ -296,6 +309,108 @@ func TestHeartbeat_NoShardsAssigned_StopsRunningShards(t *testing.T) {
 	<-shardStopped
 }
 
+func TestHeartbeat_RangeAssignment_StopsProcessorsOutsideRanges(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	outsideStopped, insideStopped := make(chan struct{}), make(chan struct{})
+	outside := NewMockShardProcessor(ctrl)
+	outside.EXPECT().GetShardReport().Return(ShardReport{}).AnyTimes()
+	outside.EXPECT().Stop().Do(func() { close(outsideStopped) })
+	inside := NewMockShardProcessor(ctrl)
+	inside.EXPECT().GetShardReport().Return(ShardReport{}).AnyTimes()
+	inside.EXPECT().Stop().Do(func() { close(insideStopped) })
+
+	shardDistributorClient := sharddistributorexecutor.NewMockClient(ctrl)
+	gomock.InOrder(
+		shardDistributorClient.EXPECT().Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&types.ExecutorHeartbeatResponse{RangeAssignments: []*types.RangeAssignment{highHalf}}, nil),
+		shardDistributorClient.EXPECT().Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&types.ExecutorHeartbeatResponse{}, nil),
+	)
+
+	executor := newTestExecutor(shardDistributorClient, nil, nil)
+	executor.managedProcessors.Store("key-1", newManagedProcessor(outside, processorStateStarted))
+	executor.managedProcessors.Store("test-shard-id1", newManagedProcessor(inside, processorStateStarted))
+
+	require.NoError(t, executor.heartbeatAndUpdateAssignment(context.Background(), ""))
+	<-outsideStopped
+	_, ok := executor.managedProcessors.Load("test-shard-id1")
+	assert.True(t, ok, "a processor whose key is in an owned range keeps running")
+	assert.Equal(t, []*types.RangeAssignment{highHalf}, executor.ownedRanges)
+
+	// A response without ranges means the executor owns none.
+	require.NoError(t, executor.heartbeatAndUpdateAssignment(context.Background(), ""))
+	<-insideStopped
+	assert.Empty(t, executor.ownedRanges)
+}
+
+func TestStopShardProcessors_ClearsOwnedRanges(t *testing.T) {
+	executor := newTestExecutor(nil, nil, nil)
+	executor.ownedRanges = []*types.RangeAssignment{highHalf}
+
+	executor.stopShardProcessors()
+
+	assert.Nil(t, executor.ownedRanges, "GetShardProcess must not create processors for ranges given up")
+}
+
+func TestGetShardProcess_ConcurrentWithAssignmentChanges(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	shardDistributorClient := sharddistributorexecutor.NewMockClient(ctrl)
+	shardDistributorClient.EXPECT().Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&types.ExecutorHeartbeatResponse{RangeAssignments: []*types.RangeAssignment{highHalf}}, nil).AnyTimes()
+	processorFactory := NewMockShardProcessorFactory[*MockShardProcessor](ctrl)
+	processorFactory.EXPECT().NewShardProcessor("test-shard-id1").DoAndReturn(func(string) (*MockShardProcessor, error) {
+		processor := NewMockShardProcessor(ctrl)
+		processor.EXPECT().Start(gomock.Any()).Return(nil).AnyTimes()
+		processor.EXPECT().Stop().AnyTimes()
+		processor.EXPECT().GetShardReport().Return(ShardReport{}).AnyTimes()
+		return processor, nil
+	}).AnyTimes()
+	executor := newTestExecutor(shardDistributorClient, processorFactory, clock.NewMockedTimeSource())
+
+	const numGoroutines = 4
+	const numOperations = 50
+
+	var wg sync.WaitGroup
+	wg.Add(numGoroutines)
+	for i := 0; i < numGoroutines; i++ {
+		go func() {
+			defer wg.Done()
+			for j := 0; j < numOperations; j++ {
+				_, _ = executor.GetShardProcess(context.Background(), "test-shard-id1")
+			}
+		}()
+	}
+	for j := 0; j < numOperations; j++ {
+		executor.stopShardProcessors()
+	}
+	wg.Wait()
+}
+
+func TestRangesContain(t *testing.T) {
+	ranges := []*types.RangeAssignment{
+		{ID: "range-1", Range: types.Range{LowInclusive: []byte{0x20}, HighExclusive: []byte{0x40}}},
+		{ID: "range-2", Range: types.Range{LowInclusive: []byte{0x80}}},
+	}
+	cases := map[string]struct {
+		hashed   []byte
+		expected bool
+	}{
+		"before the first range": {hashed: []byte{0x10}, expected: false},
+		"at a lower bound":       {hashed: []byte{0x20}, expected: true},
+		"inside a range":         {hashed: []byte{0x30}, expected: true},
+		"at an upper bound":      {hashed: []byte{0x40}, expected: false},
+		"inside the final range": {hashed: []byte{0x90}, expected: true},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, rangesContain(ranges, tc.hashed))
+		})
+	}
+}
+
 func TestHeartbeatLoop_ContextCancelSendsDrainingHeartbeat(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -319,6 +434,8 @@ func TestGetShardProcess_NonOwnedShard_Fails(t *testing.T) {
 		expectedError             error
 		shardsInCache             []string
 		shardsReturnedOnHeartbeat map[string]*types.ShardAssignment
+		ownedRanges               []*types.RangeAssignment
+		rangesReturnedOnHeartbeat []*types.RangeAssignment
 		heartbeatCallsExpected    int
 		heartBeatError            error
 		setupMocks                func(shardProcessorFactory *MockShardProcessorFactory[*MockShardProcessor], shardProcessor *MockShardProcessor)
@@ -353,6 +470,47 @@ func TestGetShardProcess_NonOwnedShard_Fails(t *testing.T) {
 			heartbeatCallsExpected:    1,
 			expectedError:             ErrShardProcessNotFound,
 		},
+		"owned range disabled": {
+			enabled:                false,
+			expectedError:          ErrShardProcessNotFound,
+			ownedRanges:            []*types.RangeAssignment{highHalf},
+			heartbeatCallsExpected: 0,
+		},
+		"owned range creates the processor without a heartbeat": {
+			enabled:                true,
+			ownedRanges:            []*types.RangeAssignment{highHalf},
+			heartbeatCallsExpected: 0,
+			setupMocks: func(processorFactory *MockShardProcessorFactory[*MockShardProcessor], processor *MockShardProcessor) {
+				processorFactory.EXPECT().NewShardProcessor("test-shard-id1").Return(processor, nil)
+				processor.EXPECT().Start(gomock.Any()).Return(nil)
+			},
+		},
+		"range found on heartbeat": {
+			enabled:                   true,
+			rangesReturnedOnHeartbeat: []*types.RangeAssignment{highHalf},
+			heartbeatCallsExpected:    1,
+			setupMocks: func(processorFactory *MockShardProcessorFactory[*MockShardProcessor], processor *MockShardProcessor) {
+				processorFactory.EXPECT().NewShardProcessor("test-shard-id1").Return(processor, nil)
+				processor.EXPECT().Start(gomock.Any()).Return(nil)
+			},
+		},
+		"range not found on heartbeat": {
+			enabled:                   true,
+			ownedRanges:               []*types.RangeAssignment{lowHalf},
+			rangesReturnedOnHeartbeat: []*types.RangeAssignment{lowHalf},
+			heartbeatCallsExpected:    1,
+			expectedError:             ErrShardProcessNotFound,
+		},
+		"owned range processor creation fails": {
+			enabled:                   true,
+			ownedRanges:               []*types.RangeAssignment{highHalf},
+			rangesReturnedOnHeartbeat: []*types.RangeAssignment{highHalf},
+			heartbeatCallsExpected:    1,
+			expectedError:             ErrShardProcessNotFound,
+			setupMocks: func(processorFactory *MockShardProcessorFactory[*MockShardProcessor], processor *MockShardProcessor) {
+				processorFactory.EXPECT().NewShardProcessor("test-shard-id1").Return(nil, assert.AnError).Times(2)
+			},
+		},
 		"heartbeat error": {
 			enabled:                true,
 			shardsInCache:          []string{},
@@ -370,27 +528,31 @@ func TestGetShardProcess_NonOwnedShard_Fails(t *testing.T) {
 			shardDistributorClient.EXPECT().Heartbeat(gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(&types.ExecutorHeartbeatResponse{
 					ShardAssignments: tc.shardsReturnedOnHeartbeat,
+					RangeAssignments: tc.rangesReturnedOnHeartbeat,
 				}, tc.heartBeatError).Times(tc.heartbeatCallsExpected)
 
+			processor := NewMockShardProcessor(ctrl)
 			shardProcessorFactory := NewMockShardProcessorFactory[*MockShardProcessor](ctrl)
 			if tc.setupMocks != nil {
-				tc.setupMocks(shardProcessorFactory, NewMockShardProcessor(ctrl))
+				tc.setupMocks(shardProcessorFactory, processor)
 			}
 
 			executor := newTestExecutor(shardDistributorClient, shardProcessorFactory, clock.NewMockedTimeSource())
 			executor.enabled = func() bool { return tc.enabled }
+			executor.ownedRanges = tc.ownedRanges
 
 			for _, shardID := range tc.shardsInCache {
-				executor.managedProcessors.Store(shardID, newManagedProcessor(NewMockShardProcessor(ctrl), processorStateStarted))
+				executor.managedProcessors.Store(shardID, newManagedProcessor(processor, processorStateStarted))
 			}
 
-			_, err := executor.GetShardProcess(context.Background(), "test-shard-id1")
+			got, err := executor.GetShardProcess(context.Background(), "test-shard-id1")
 			// Allow async Start goroutine to run before mock controller verifies calls
 			time.Sleep(10 * time.Millisecond)
 			if tc.expectedError != nil {
 				assert.ErrorContains(t, err, tc.expectedError.Error())
 			} else {
 				assert.NoError(t, err)
+				assert.Same(t, processor, got)
 			}
 		})
 	}

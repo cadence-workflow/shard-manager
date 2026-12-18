@@ -127,8 +127,9 @@ func (c *Cluster) WaitForAllShardsRunning(t *testing.T, executors ...*Executor) 
 	}, waitTimeout, pollInterval)
 }
 
-// WaitForNamespaceStateNewerThan waits until GetNamespaceStateIfNewer returns a state newer than revision.
-func (c *Cluster) WaitForNamespaceStateNewerThan(t *testing.T, revision int64) *types.WatchNamespaceStateResponse {
+// WaitForNamespaceStateNewerThan waits until GetNamespaceStateIfNewer returns a state newer than
+// revision that satisfies match.
+func (c *Cluster) WaitForNamespaceStateNewerThan(t *testing.T, revision int64, match func(*types.WatchNamespaceStateResponse) bool) *types.WatchNamespaceStateResponse {
 	t.Helper()
 
 	var state *types.WatchNamespaceStateResponse
@@ -137,7 +138,7 @@ func (c *Cluster) WaitForNamespaceStateNewerThan(t *testing.T, revision int64) *
 			Namespace:          c.Namespace,
 			AssignmentRevision: revision,
 		})
-		if assert.NoError(collect, err) && assert.NotNil(collect, resp.State) {
+		if assert.NoError(collect, err) && assert.NotNil(collect, resp.State) && assert.True(collect, match(resp.State), "state did not match condition") {
 			state = resp.State
 		}
 	}, waitTimeout, pollInterval)

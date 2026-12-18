@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"slices"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,6 +43,9 @@ func TestGetNamespaceStateIfNewer(t *testing.T) {
 	require.NoError(t, err)
 
 	// Polling with the old revision eventually returns the new state with the drained shard.
-	updated := cluster.WaitForNamespaceStateNewerThan(t, currentRev)
+	updated := cluster.WaitForNamespaceStateNewerThan(t, currentRev, func(state *types.WatchNamespaceStateResponse) bool {
+		return slices.Contains(state.DrainedShardKeys, drainedShard)
+	})
+
 	assert.Contains(t, updated.DrainedShardKeys, drainedShard)
 }

@@ -91,6 +91,10 @@ func TestParseExecutorKVs(t *testing.T) {
 					Key:   []byte(etcdkeys.BuildExecutorKey(prefix, namespace, executorID, etcdkeys.ExecutorHostMetadataKey)),
 					Value: []byte(`{"host_name":"host-name"}`),
 				},
+				{
+					Key:   []byte(etcdkeys.BuildExecutorKey(prefix, namespace, executorID, etcdkeys.ExecutorTagsKey)),
+					Value: []byte(`{"zone":"zone-1"}`),
+				},
 			}
 
 			result, err := ParseExecutorKVs(prefix, namespace, kvs)
@@ -117,8 +121,24 @@ func TestParseExecutorKVs(t *testing.T) {
 			assert.Equal(t, statistics, data.Statistics)
 			require.NotNil(t, data.HostMetadata)
 			assert.Equal(t, "host-name", data.HostMetadata.HostName)
+			assert.Equal(t, map[string]string{"zone": "zone-1"}, data.Tags)
 		})
 	}
+}
+
+func TestParseExecutorKVs_RejectsMalformedTags(t *testing.T) {
+	prefix := "/test-prefix"
+	namespace := "test-ns"
+
+	kvs := []*mvccpb.KeyValue{
+		{
+			Key:   []byte(etcdkeys.BuildExecutorKey(prefix, namespace, "exec-1", etcdkeys.ExecutorTagsKey)),
+			Value: []byte("not json"),
+		},
+	}
+
+	_, err := ParseExecutorKVs(prefix, namespace, kvs)
+	require.ErrorContains(t, err, "parse tags for exec-1")
 }
 
 func TestParseExecutorKVs_SkipsUnknownKeyTypes(t *testing.T) {

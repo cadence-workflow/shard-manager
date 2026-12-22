@@ -13,6 +13,9 @@ type HeartbeatState struct {
 	ReportedShards map[string]*types.ShardStatusReport
 	Metadata       map[string]string
 	HostMetadata   *types.HostMetadata
+	// Tags are identifying attributes of the executor, such as its zone.
+	// RecordHeartbeat leaves the stored tags untouched when this is empty.
+	Tags map[string]string
 }
 
 func (h HeartbeatState) Hostname() string {

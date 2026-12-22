@@ -56,6 +56,17 @@ message ShardStatistics {
   int64 last_move_unix_millis = 3;
 }
 
+// TagsValue is stored under executors/<executor ID>/tags. The tags are sorted by key, so the
+// same tags always encode to the same bytes.
+message TagsValue {
+  repeated Tag tags = 1;
+}
+
+message Tag {
+  string key = 1;
+  string value = 2;
+}
+
 enum ExecutorStatus {
   EXECUTOR_STATUS_INVALID = 0;
   EXECUTOR_STATUS_ACTIVE = 1;

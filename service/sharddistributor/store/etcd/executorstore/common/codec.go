@@ -24,8 +24,8 @@ const (
 // with a printable character, so a value starting with this byte is never JSON.
 const _protobufMarker byte = 0x01
 
-// ExecutorValueEncoder encodes the executor status, reported shards, assigned state and
-// shard statistics values. Decoding accepts both encodings regardless of the one the
+// ExecutorValueEncoder encodes the executor status, reported shards, assigned state,
+// shard statistics and tags values. Decoding accepts both encodings regardless of the one the
 // encoder writes, so values written by either encoding stay readable.
 type ExecutorValueEncoder struct {
 	recordWriter *RecordWriter
@@ -101,6 +101,19 @@ func (e *ExecutorValueEncoder) EncodeShardStatistics(statistics map[string]store
 	case EncodingProtobuf:
 		value := etcdtypes.ShardStatisticsToProto(statistics)
 		return e.encodeProtobuf(value)
+	default:
+		return nil, unknownEncodingError(e.encoding)
+	}
+}
+
+// EncodeTags encodes a tags value. The same tags always encode to the same bytes, so a
+// stored value can be compared with a new one.
+func (e *ExecutorValueEncoder) EncodeTags(tags map[string]string) ([]byte, error) {
+	switch e.encoding {
+	case EncodingJSON:
+		return e.encodeJSON(tags)
+	case EncodingProtobuf:
+		return e.encodeProtobuf(etcdtypes.TagsToProto(tags))
 	default:
 		return nil, unknownEncodingError(e.encoding)
 	}
@@ -218,6 +231,28 @@ func DecodeShardStatistics(value []byte) (map[string]store.ShardStatistics, erro
 		return nil, fmt.Errorf("unmarshal json: %w", err)
 	}
 	return etcdtypes.ToShardStatisticsMap(stored), nil
+}
+
+// DecodeTags decodes a tags value in either encoding.
+func DecodeTags(value []byte) (map[string]string, error) {
+	data, isProtobuf, err := decompressValue(value)
+	if err != nil {
+		return nil, err
+	}
+
+	if isProtobuf {
+		var stored storev1.TagsValue
+		if err := proto.Unmarshal(data, &stored); err != nil {
+			return nil, fmt.Errorf("unmarshal protobuf: %w", err)
+		}
+		return etcdtypes.TagsFromProto(&stored), nil
+	}
+
+	var tags map[string]string
+	if err := json.Unmarshal(data, &tags); err != nil {
+		return nil, fmt.Errorf("unmarshal json: %w", err)
+	}
+	return tags, nil
 }
 
 // decompressValue decompresses a value and reports whether it is protobuf. For a

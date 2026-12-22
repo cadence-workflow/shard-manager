@@ -70,6 +70,12 @@ func ParseExecutorKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyValue) (map
 				return nil, fmt.Errorf("parse host metadata for %s: %w", executorID, err)
 			}
 			execData.HostMetadata = &hostMetadata
+		case etcdkeys.ExecutorTagsKey:
+			tags, err := DecodeTags(kv.Value)
+			if err != nil {
+				return nil, fmt.Errorf("parse tags for %s: %w", executorID, err)
+			}
+			execData.Tags = tags
 		default:
 			// Skip keys from newer binaries
 			continue
@@ -117,7 +123,7 @@ func ParseExecutorAssignmentKVs(etcdPrefix, namespace string, kvs []*mvccpb.KeyV
 		case etcdkeys.ExecutorMetadataKey:
 			metadataKey := strings.TrimPrefix(string(kv.Key), etcdkeys.BuildMetadataKey(etcdPrefix, namespace, executorID, ""))
 			executorMetadata[metadataKey] = string(kv.Value)
-		case etcdkeys.ExecutorHeartbeatKey, etcdkeys.ExecutorStatusKey, etcdkeys.ExecutorReportedShardsKey, etcdkeys.ExecutorShardStatisticsKey, etcdkeys.ExecutorHostMetadataKey:
+		case etcdkeys.ExecutorHeartbeatKey, etcdkeys.ExecutorStatusKey, etcdkeys.ExecutorReportedShardsKey, etcdkeys.ExecutorShardStatisticsKey, etcdkeys.ExecutorHostMetadataKey, etcdkeys.ExecutorTagsKey:
 			// Not read here, but the key still proves the executor exists.
 		default:
 			// Skip keys from newer binaries

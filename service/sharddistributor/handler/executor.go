@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cadence-workflow/shard-manager/common/clock"
@@ -22,6 +23,10 @@ const (
 	_maxMetadataKeys      = 32
 	_maxMetadataKeyLength = 128
 	_maxMetadataValueSize = 512 * 1024 // 512KB
+
+	_maxTags           = 64
+	_maxTagKeyLength   = 1024
+	_maxTagValueLength = 1024
 )
 
 type executor struct {
@@ -71,15 +76,14 @@ func (h *executor) Heartbeat(ctx context.Context, request *types.ExecutorHeartbe
 		ReportedShards: request.ShardStatusReports,
 		Metadata:       request.GetMetadata(),
 		HostMetadata:   normalizeHostMetadata(request.GetHostMetadata()),
-	}
-	// Host metadata is stable for an executor. RecordHeartbeat leaves a nil
-	// value untouched, so omit it when the stored hostname already matches.
-	if executorState.Heartbeat != nil && executorState.Heartbeat.Hostname() == newHeartbeat.Hostname() {
-		newHeartbeat.HostMetadata = nil
+		Tags:           request.GetTags(),
 	}
 
 	if err := validateMetadata(newHeartbeat.Metadata); err != nil {
 		return nil, types.BadRequestError{Message: fmt.Sprintf("invalid metadata: %s", err)}
+	}
+	if err := validateTags(newHeartbeat.Tags); err != nil {
+		return nil, types.BadRequestError{Message: fmt.Sprintf("invalid tags: %s", err)}
 	}
 
 	err = h.storage.RecordHeartbeat(ctx, request.Namespace, request.ExecutorID, newHeartbeat)
@@ -221,6 +225,32 @@ func validateMetadata(metadata map[string]string) error {
 
 		if len(value) > _maxMetadataValueSize {
 			return fmt.Errorf("metadata value for key %q has size %d bytes, which exceeds the maximum of %d bytes", key, len(value), _maxMetadataValueSize)
+		}
+	}
+
+	return nil
+}
+
+func validateTags(tags map[string]string) error {
+	if len(tags) > _maxTags {
+		return fmt.Errorf("heartbeat has %d tags, which exceeds the maximum of %d", len(tags), _maxTags)
+	}
+
+	for key, value := range tags {
+		if len(key) > _maxTagKeyLength {
+			return fmt.Errorf("a tag key has length %d, which exceeds the maximum of %d", len(key), _maxTagKeyLength)
+		}
+		if len(value) > _maxTagValueLength {
+			return fmt.Errorf("tag %q has a value of length %d, which exceeds the maximum of %d", key, len(value), _maxTagValueLength)
+		}
+		if key == "" || value == "" {
+			return fmt.Errorf("tag %q=%q: keys and values must not be empty", key, value)
+		}
+		if strings.Contains(key, "/") || strings.Contains(value, "/") {
+			return fmt.Errorf("tag %q=%q: keys and values must not contain '/'", key, value)
+		}
+		if strings.Contains(key, "=") {
+			return fmt.Errorf("tag %q=%q: keys must not contain '='", key, value)
 		}
 	}
 

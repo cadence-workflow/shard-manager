@@ -385,7 +385,7 @@ func TestLoadBalance_NoDestinations(t *testing.T) {
 
 	// Mean:	104
 	// Upper:	119.6
-	// Lower:	98.8
+	// Lower:	93.6
 	namespaceState := storetest.NewNamespaceState().
 		WithExecutor(execA, activeHeartbeat(now)).
 		WithExecutor(execB, activeHeartbeat(now)).

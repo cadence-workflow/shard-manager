@@ -510,6 +510,14 @@ integration_tests_etcd: ## Run integration tests with etcd
 		echo "Using ETCD_ENDPOINTS='$(ETCD_ENDPOINTS)'"; \
 		ETCD=1 ETCD_ENDPOINTS="$(ETCD_ENDPOINTS)" go test $$ETCD_TEST_DIRS $(TEST_ARG) $(TEST_TAG) -coverprofile=$(INTEG_COVER_FILE_ETCD) || exit 1)
 
+# generate a missing coverage file; an existing one is reused, run its target directly to refresh it.
+# failed tests leave a partial file behind, remove it so that it is not reused.
+$(UNIT_COVER_FILE):
+	$Q $(MAKE) cover_profile || (rm -f $@; exit 1)
+
+$(INTEG_COVER_FILE_ETCD):
+	$Q $(MAKE) integration_tests_etcd || (rm -f $@; exit 1)
+
 $(COVER_ROOT)/cover.out: $(UNIT_COVER_FILE) $(INTEG_COVER_FILE_ETCD)
 	$Q echo "mode: atomic" > $(COVER_ROOT)/cover.out
 	cat $(UNIT_COVER_FILE) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out

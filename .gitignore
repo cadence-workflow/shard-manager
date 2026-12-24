@@ -17,13 +17,6 @@
 .DS_Store
 *.log
 test
-test_xdc
-test_e2e
-test_eventsV2
-test_eventsV2_xdc
-matching-simulator-output/
-history-simulator-output/
-replication-simulator-output/
 **/Dockerfile.local*
 **/Dockerfile.light*
 dockerize

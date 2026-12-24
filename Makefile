@@ -70,13 +70,6 @@ $(BUILD)/go_mod_check:
 # helper vars
 # ====================================
 
-# a literal space value, for makefile purposes.
-# the full "trailing # one space after $(null)" is necessary for correct behavior,
-# and this strategy works in both new and old versions of make, `SPACE +=` does not.
-null  :=
-SPACE := $(null) #
-COMMA := ,
-
 # set a V=1 env var for verbose output. V=0 (or unset) disables.
 # this is used to make two verbose flags:
 # - $Q, to replace ALL @ use, so CI can be reliably verbose
@@ -106,8 +99,6 @@ EMULATE_X86 =
 ifeq ($(shell uname -sm),Darwin arm64)
 EMULATE_X86 = arch -x86_64
 endif
-
-PROJECT_ROOT = github.com/cadence-workflow/shard-manager
 
 # helper for executing bins that need other bins, just `$(BIN_PATH) the_command ...`
 # I'd recommend not exporting this in general, to reduce the chance of accidentally using non-versioned tools.
@@ -453,10 +444,9 @@ tidy: ## `go mod tidy` all packages
 	$Q go mod tidy
 	$Q cd cmd/server; go mod tidy || (echo "failed to tidy main server module" >&2; exit 1)
 
-clean: ## Clean build products and SQLite database
+clean: ## Clean build products
 	rm -f $(BINS)
 	rm -Rf $(BUILD)
-	rm *.db
 	$(if \
 		$(wildcard $(STABLE_BIN)/*), \
 		$(warning usually-stable build tools still exist, delete the $(STABLE_BIN) folder to rebuild them),)
@@ -465,64 +455,21 @@ clean: ## Clean build products and SQLite database
 
 .PHONY: git-submodules test bins build clean cover help
 
-INTEG_TEST_ROOT=./host
-INTEG_TEST_DIR=host
-INTEG_TEST_XDC_ROOT=./host/xdc
-INTEG_TEST_XDC_DIR=hostxdc
-INTEG_TEST_NDC_ROOT=./host/ndc
-INTEG_TEST_NDC_DIR=hostndc
-
-# INTEG_TEST_ROOT requires to use test flags that are not used in other sub directories
-# go test require all test package support the flags that are used in the test
-# So INTEG_TEST_DIRS contains all test directories of INTEG_TEST_ROOT that are not using test flags
-INTEG_TEST_DIRS=$$(go list $(INTEG_TEST_ROOT)/... | grep -v $(INTEG_TEST_XDC_ROOT) | grep -v $(INTEG_TEST_NDC_ROOT) | grep -v $(INTEG_TEST_ROOT)$$)
-
-# Opt out folders that shouldn't be run as part of unit tests such as integration tests, simulations.
-# Syntax: "folder1% folder2%" # space separated list of folders to opt out
-OPT_OUT_TEST_FOLDERS=./simulation%
-
 TEST_TIMEOUT ?= 20m
 TEST_ARG ?= -race $(if $(verbose),-v) -timeout $(TEST_TIMEOUT)
 
-# TODO to be consistent, use nosql as PERSISTENCE_TYPE and cassandra PERSISTENCE_PLUGIN
-# file names like integ_cassandra__cover should become integ_nosql_cassandra_cover
-# for https://github.com/cadence-workflow/shard-manager/issues/3514
-PERSISTENCE_TYPE ?= cassandra
-TEST_RUN_COUNT ?= 1
 ifdef TEST_TAG
 override TEST_TAG := -tags $(TEST_TAG)
 endif
 
-# all directories with *_test.go files in them (exclude host/xdc)
-TEST_DIRS := $(filter-out $(INTEG_TEST_XDC_ROOT)%, $(sort $(dir $(filter %_test.go,$(ALL_SRC)))))
-# all tests other than end-to-end integration test fall into the pkg_test category.
+# all directories with *_test.go files in them.
 # ?= allows passing specific (space-separated) dirs for faster testing
-PKG_TEST_DIRS ?= $(filter-out $(INTEG_TEST_ROOT)% $(OPT_OUT_TEST_FOLDERS), $(TEST_DIRS))
+PKG_TEST_DIRS ?= $(sort $(dir $(filter %_test.go,$(ALL_SRC))))
 
 # Code coverage output files
 COVER_ROOT                      := $(BUILD)/coverage
 UNIT_COVER_FILE                 := $(COVER_ROOT)/unit_cover.out
-
-INTEG_COVER_FILE                := $(COVER_ROOT)/integ_$(PERSISTENCE_TYPE)_$(PERSISTENCE_PLUGIN)_cover.out
-INTEG_COVER_FILE_CASS           := $(COVER_ROOT)/integ_cassandra__cover.out
-INTEG_COVER_FILE_MYSQL          := $(COVER_ROOT)/integ_sql_mysql_cover.out
-INTEG_COVER_FILE_POSTGRES       := $(COVER_ROOT)/integ_sql_postgres_cover.out
 INTEG_COVER_FILE_ETCD           := $(COVER_ROOT)/integ_etcd_cover.out
-
-INTEG_NDC_COVER_FILE            := $(COVER_ROOT)/integ_ndc_$(PERSISTENCE_TYPE)_$(PERSISTENCE_PLUGIN)_cover.out
-INTEG_NDC_COVER_FILE_CASS       := $(COVER_ROOT)/integ_ndc_cassandra__cover.out
-INTEG_NDC_COVER_FILE_MYSQL      := $(COVER_ROOT)/integ_ndc_sql_mysql_cover.out
-INTEG_NDC_COVER_FILE_POSTGRES   := $(COVER_ROOT)/integ_ndc_sql_postgres_cover.out
-
-# Need the following option to have integration tests
-# count towards coverage. godoc below:
-# -coverpkg pkg1,pkg2,pkg3
-#   Apply coverage analysis in each test to the given list of packages.
-#   The default is for each test to analyze only the package being tested.
-#   Packages are specified as import paths.
-COVER_PKGS = client common host service tools
-# pkg -> pkg/... -> github.com/cadence-workflow/shard-manager/pkg/... -> join with commas
-GOCOVERPKG_ARG := -coverpkg="$(subst $(SPACE),$(COMMA),$(addprefix $(PROJECT_ROOT)/,$(addsuffix /...,$(COVER_PKGS))))"
 
 # iterates over a list of dirs and runs go test on each one, collecting errors as it runs.
 # this is primarily written because it's a verbose bit of boilerplate, until we switch to `go test ./...` where possible.
@@ -543,17 +490,6 @@ test: ## Build and run all tests locally
 test_dirs:
 	echo $(PKG_TEST_DIRS)
 
-test_e2e:
-	$Q rm -f test
-	$Q rm -f test.log
-	$Q $(call looptest,$(INTEG_TEST_ROOT))
-
-# need to run end-to-end xdc tests with race detector off because of ringpop bug causing data race issue
-test_e2e_xdc:
-	$Q rm -f test
-	$Q rm -f test.log
-	$Q $(call looptest,$(INTEG_TEST_XDC_ROOT))
-
 cover_profile:
 	$Q mkdir -p $(BUILD)
 	$Q mkdir -p $(COVER_ROOT)
@@ -564,51 +500,19 @@ cover_profile:
 	$Q echo Running package tests:
 	$Q go test $(PKG_TEST_DIRS) $(TEST_ARG) -coverprofile=$(UNIT_COVER_FILE)
 
-cover_integration_profile:
-	$Q mkdir -p $(BUILD)
-	$Q mkdir -p $(COVER_ROOT)
-	$Q echo "mode: atomic" > $(INTEG_COVER_FILE)
-
-	$Q echo Running integration test with $(PERSISTENCE_TYPE) $(PERSISTENCE_PLUGIN)
-	$Q mkdir -p $(BUILD)/$(INTEG_TEST_DIR)
-	$Q time go test $(INTEG_TEST_DIRS) $(TEST_ARG) $(TEST_TAG) $(GOCOVERPKG_ARG) -coverprofile=$(BUILD)/$(INTEG_TEST_DIR)/coverage.out || exit 1;
-	$Q cat $(BUILD)/$(INTEG_TEST_DIR)/coverage.out | grep -v "^mode: \w\+" >> $(INTEG_COVER_FILE)
-	$Q time go test $(INTEG_TEST_ROOT) $(TEST_ARG) $(TEST_TAG) -persistenceType=$(PERSISTENCE_TYPE) -sqlPluginName=$(PERSISTENCE_PLUGIN) $(GOCOVERPKG_ARG) -coverprofile=$(BUILD)/$(INTEG_TEST_DIR)/coverage.out || exit 1;
-	$Q cat $(BUILD)/$(INTEG_TEST_DIR)/coverage.out | grep -v "^mode: \w\+" >> $(INTEG_COVER_FILE)
-
 integration_tests_etcd: ## Run integration tests with etcd
 	$Q mkdir -p $(BUILD)
 	$Q mkdir -p $(COVER_ROOT)
-	$Q echo "mode: atomic" > $(INTEG_COVER_FILE_ETCD)
-
 	$Q echo "Running integration tests with etcd"
-	$Q mkdir -p $(BUILD)/$(INTEG_TEST_DIR)
 	$Q (ETCD_TEST_DIRS=$$(find . -name "*_test.go" -exec grep -l "testhelper.SetupStoreTestCluster\|testflags.RequireEtcd\|testcluster.New" {} \; | xargs -n1 dirname | sort | uniq); \
 		echo "Found etcd test directories:"; \
 		echo "$$ETCD_TEST_DIRS"; \
 		echo "Using ETCD_ENDPOINTS='$(ETCD_ENDPOINTS)'"; \
-		ETCD=1 ETCD_ENDPOINTS="$(ETCD_ENDPOINTS)" time go test $$ETCD_TEST_DIRS $(TEST_ARG) $(TEST_TAG) -coverprofile=$(BUILD)/$(INTEG_TEST_DIR)/coverage.out || exit 1)
-	$Q cat $(BUILD)/$(INTEG_TEST_DIR)/coverage.out | grep -v "^mode: \w\+" >> $(INTEG_COVER_FILE_ETCD)
+		ETCD=1 ETCD_ENDPOINTS="$(ETCD_ENDPOINTS)" go test $$ETCD_TEST_DIRS $(TEST_ARG) $(TEST_TAG) -coverprofile=$(INTEG_COVER_FILE_ETCD) || exit 1)
 
-cover_ndc_profile:
-	$Q mkdir -p $(BUILD)
-	$Q mkdir -p $(COVER_ROOT)
-	$Q echo "mode: atomic" > $(INTEG_NDC_COVER_FILE)
-
-	$Q echo Running integration test for 3+ dc with $(PERSISTENCE_TYPE) $(PERSISTENCE_PLUGIN)
-	$Q mkdir -p $(BUILD)/$(INTEG_TEST_NDC_DIR)
-	$Q time go test -timeout $(TEST_TIMEOUT) $(INTEG_TEST_NDC_ROOT) $(TEST_TAG) -persistenceType=$(PERSISTENCE_TYPE) -sqlPluginName=$(PERSISTENCE_PLUGIN) $(GOCOVERPKG_ARG) -coverprofile=$(BUILD)/$(INTEG_TEST_NDC_DIR)/coverage.out -count=$(TEST_RUN_COUNT) || exit 1;
-	$Q cat $(BUILD)/$(INTEG_TEST_NDC_DIR)/coverage.out | grep -v "^mode: \w\+" | grep -v "mode: set" >> $(INTEG_NDC_COVER_FILE)
-
-$(COVER_ROOT)/cover.out: $(UNIT_COVER_FILE) $(INTEG_COVER_FILE_CASS) $(INTEG_COVER_FILE_MYSQL) $(INTEG_COVER_FILE_POSTGRES) $(INTEG_NDC_COVER_FILE_CASS) $(INTEG_NDC_COVER_FILE_MYSQL) $(INTEG_NDC_COVER_FILE_POSTGRES)
+$(COVER_ROOT)/cover.out: $(UNIT_COVER_FILE) $(INTEG_COVER_FILE_ETCD)
 	$Q echo "mode: atomic" > $(COVER_ROOT)/cover.out
 	cat $(UNIT_COVER_FILE) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_COVER_FILE_CASS) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_COVER_FILE_MYSQL) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_COVER_FILE_POSTGRES) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_NDC_COVER_FILE_CASS) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_NDC_COVER_FILE_MYSQL) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
-	cat $(INTEG_NDC_COVER_FILE_POSTGRES) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
 	cat $(INTEG_COVER_FILE_ETCD) | grep -v "^mode: \w\+" | grep -vP ".gen|_generated|[Mm]ock[s]?" >> $(COVER_ROOT)/cover.out
 
 cover: $(COVER_ROOT)/cover.out

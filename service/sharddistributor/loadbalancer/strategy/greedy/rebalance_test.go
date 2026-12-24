@@ -16,6 +16,7 @@ import (
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/assignment"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/config"
 	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store"
+	"github.com/cadence-workflow/shard-manager/service/sharddistributor/store/storetest"
 )
 
 const testNamespace = "test-namespace"
@@ -40,46 +41,29 @@ func testGreedyConfig() config.LoadBalancingGreedyConfig {
 	}
 }
 
+func activeHeartbeat(now time.Time) store.HeartbeatState {
+	return store.HeartbeatState{Status: types.ExecutorStatusACTIVE, LastHeartbeat: now}
+}
+
 // TestLoadBalance_Convergence verifies the balancer moves shards from an overloaded executor to an underloaded one.
 func TestLoadBalance_Convergence(t *testing.T) {
 	cfg := testGreedyConfig()
 
 	execA, execB := "exec-A", "exec-B"
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: make(map[string]*types.ShardAssignment)},
-	}
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {},
-	}
-	shardStats := make(map[string]store.ShardStatistics)
 	now := time.Now().UTC()
 
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now))
 	for i := range 50 {
-		sID := fmt.Sprintf("A-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 3.0, LastUpdateTime: now}
+		state.WithShard(execA, fmt.Sprintf("A-%d", i), store.ShardStatistics{SmoothedLoad: 3.0, LastUpdateTime: now})
 	}
 	for i := range 50 {
-		sID := fmt.Sprintf("B-%d", i)
-		assignments[execB].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execB] = append(currentAssignments[execB], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}
+		state.WithShard(execB, fmt.Sprintf("B-%d", i), store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -98,28 +82,15 @@ func TestLoadBalance_SkipsNonBeneficialHotShard(t *testing.T) {
 	// ExecA is overloaded, ExecB is underloaded.
 	// "hot" is very large, and moving it would not reduce squared imbalance (gap < shard load).
 	// "warm" is smaller and should be selected instead because it provides a positive benefit.
-	currentAssignments := map[string][]string{
-		execA: {"hot", "warm"},
-		execB: {"b-1"},
-	}
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: map[string]store.AssignedState{
-				execA: {AssignedShards: map[string]*types.ShardAssignment{"hot": {}, "warm": {}}},
-				execB: {AssignedShards: map[string]*types.ShardAssignment{"b-1": {}}},
-			},
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: map[string]store.ShardStatistics{
-			"hot":  {SmoothedLoad: 10, LastUpdateTime: now},
-			"warm": {SmoothedLoad: 2, LastUpdateTime: now},
-			"b-1":  {SmoothedLoad: 3, LastUpdateTime: now},
-		}}
+	namespaceState := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithShard(execA, "hot", store.ShardStatistics{SmoothedLoad: 10, LastUpdateTime: now}).
+		WithShard(execA, "warm", store.ShardStatistics{SmoothedLoad: 2, LastUpdateTime: now}).
+		WithShard(execB, "b-1", store.ShardStatistics{SmoothedLoad: 3, LastUpdateTime: now}).
+		Build()
 
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -180,41 +151,20 @@ func TestLoadBalance_NoMoveNeeded(t *testing.T) {
 	cfg := testGreedyConfig()
 
 	execA, execB := "exec-A", "exec-B"
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: make(map[string]*types.ShardAssignment)},
-	}
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {},
-	}
-	shardStats := make(map[string]store.ShardStatistics)
 	now := time.Now().UTC()
 
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now))
 	for i := range 51 {
-		sID := fmt.Sprintf("A-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}
+		state.WithShard(execA, fmt.Sprintf("A-%d", i), store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now})
 	}
 	for i := range 49 {
-		sID := fmt.Sprintf("B-%d", i)
-		assignments[execB].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execB] = append(currentAssignments[execB], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}
+		state.WithShard(execB, fmt.Sprintf("B-%d", i), store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -236,55 +186,27 @@ func TestLoadBalance_SevereImbalance_AllowsMoveWithoutDestinations(t *testing.T)
 	execA, execB, execC, execD, execE := "exec-A", "exec-B", "exec-C", "exec-D", "exec-E"
 	now := time.Now().UTC()
 
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: map[string]*types.ShardAssignment{"b-1": {}}},
-		execC: {AssignedShards: map[string]*types.ShardAssignment{"c-1": {}}},
-		execD: {AssignedShards: map[string]*types.ShardAssignment{"d-1": {}}},
-		execE: {AssignedShards: map[string]*types.ShardAssignment{"e-1": {}}},
-	}
-
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {"b-1"},
-		execC: {"c-1"},
-		execD: {"d-1"},
-		execE: {"e-1"},
-	}
-
-	shardStats := map[string]store.ShardStatistics{
-		"b-1": {SmoothedLoad: 50, LastUpdateTime: now},
-		"c-1": {SmoothedLoad: 50, LastUpdateTime: now},
-		"d-1": {SmoothedLoad: 50, LastUpdateTime: now},
-		"e-1": {SmoothedLoad: 50, LastUpdateTime: now},
-	}
-
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithExecutor(execC, activeHeartbeat(now)).
+		WithExecutor(execD, activeHeartbeat(now)).
+		WithExecutor(execE, activeHeartbeat(now)).
+		WithShard(execB, "b-1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now}).
+		WithShard(execC, "c-1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now}).
+		WithShard(execD, "d-1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now}).
+		WithShard(execE, "e-1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now})
 	// Make execA very overloaded (100 shards * 10 load each = 1000).
 	for i := range 100 {
-		sID := fmt.Sprintf("a-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 10, LastUpdateTime: now}
+		state.WithShard(execA, fmt.Sprintf("a-%d", i), store.ShardStatistics{SmoothedLoad: 10, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execC: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execD: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execE: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
+	initialA := distribution.ShardCountOf(execA)
+	initialOther := distribution.ShardCountOf(execB) + distribution.ShardCountOf(execC) + distribution.ShardCountOf(execD) + distribution.ShardCountOf(execE)
+	expectedBudget := computeMoveBudget(len(namespaceState.ShardStats), cfg.MoveBudgetProportion(testNamespace))
 
-	initialA := len(currentAssignments[execA])
-	initialOther := len(currentAssignments[execB]) + len(currentAssignments[execC]) + len(currentAssignments[execD]) + len(currentAssignments[execE])
-	expectedBudget := computeMoveBudget(len(shardStats), cfg.MoveBudgetProportion(testNamespace))
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -309,35 +231,16 @@ func TestLoadBalance_NoDestinations_NotSevere(t *testing.T) {
 	execA, execB := "exec-A", "exec-B"
 	now := time.Now().UTC()
 
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: map[string]*types.ShardAssignment{"b-1": {}}},
-	}
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {"b-1"},
-	}
-	shardStats := map[string]store.ShardStatistics{
-		"b-1": {SmoothedLoad: 50, LastUpdateTime: now},
-	}
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithShard(execB, "b-1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now})
 	for i := range 10 {
-		sID := fmt.Sprintf("a-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 10, LastUpdateTime: now}
+		state.WithShard(execA, fmt.Sprintf("a-%d", i), store.ShardStatistics{SmoothedLoad: 10, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -350,67 +253,35 @@ func TestLoadBalance_BudgetConstraint(t *testing.T) {
 	cfg := testGreedyConfig()
 
 	execA, execB, execC, execD := "exec-A", "exec-B", "exec-C", "exec-D"
-
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execC: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execD: {AssignedShards: make(map[string]*types.ShardAssignment)},
-	}
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {},
-		execC: {},
-		execD: {},
-	}
-	shardStats := make(map[string]store.ShardStatistics)
 	now := time.Now().UTC()
 
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithExecutor(execC, activeHeartbeat(now)).
+		WithExecutor(execD, activeHeartbeat(now))
 	for i := range 50 {
-		sID := fmt.Sprintf("A-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now}
+		state.WithShard(execA, fmt.Sprintf("A-%d", i), store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now})
 	}
 	for i := range 50 {
-		sID := fmt.Sprintf("B-%d", i)
-		assignments[execB].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execB] = append(currentAssignments[execB], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now}
+		state.WithShard(execB, fmt.Sprintf("B-%d", i), store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now})
 	}
 	for i := range 50 {
-		sID := fmt.Sprintf("C-%d", i)
-		assignments[execC].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execC] = append(currentAssignments[execC], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now}
+		state.WithShard(execC, fmt.Sprintf("C-%d", i), store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now})
 	}
 	for i := range 25 {
-		sID := fmt.Sprintf("D-%d", i)
-		assignments[execD].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execD] = append(currentAssignments[execD], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 0.2, LastUpdateTime: now}
+		state.WithShard(execD, fmt.Sprintf("D-%d", i), store.ShardStatistics{SmoothedLoad: 0.2, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	totalShards := len(shardStats)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
+	totalShards := len(namespaceState.ShardStats)
 	expectedBudget := computeMoveBudget(totalShards, cfg.MoveBudgetProportion(testNamespace))
-	initialHot := len(assignments[execA].AssignedShards) + len(assignments[execB].AssignedShards) + len(assignments[execC].AssignedShards)
-	initialD := len(assignments[execD].AssignedShards)
+	initialHot := distribution.ShardCountOf(execA) + distribution.ShardCountOf(execB) + distribution.ShardCountOf(execC)
+	initialD := distribution.ShardCountOf(execD)
 	expectedHotAfter := initialHot - expectedBudget
 	expectedDAfter := initialD + expectedBudget
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execC: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execD: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -434,53 +305,34 @@ func TestLoadBalance_MultiMovePerCycle(t *testing.T) {
 	initialExecBShardCount := 50
 	now := time.Now().UTC()
 
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: make(map[string]*types.ShardAssignment)},
-		execB: {AssignedShards: make(map[string]*types.ShardAssignment)},
-	}
-	currentAssignments := map[string][]string{
-		execA: {},
-		execB: {},
-	}
-	shardStats := make(map[string]store.ShardStatistics)
 	reportedShards := make(map[string]*types.ShardStatusReport)
-
 	for i := range initialExecAShardCount {
-		sID := fmt.Sprintf("A-%d", i)
-		assignments[execA].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execA] = append(currentAssignments[execA], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now}
-		reportedShards[sID] = &types.ShardStatusReport{ShardLoad: reportedShardLoad}
+		reportedShards[fmt.Sprintf("A-%d", i)] = &types.ShardStatusReport{ShardLoad: reportedShardLoad}
+	}
+
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, store.HeartbeatState{Status: types.ExecutorStatusACTIVE, LastHeartbeat: now, ReportedShards: reportedShards}).
+		WithExecutor(execB, activeHeartbeat(now))
+	for i := range initialExecAShardCount {
+		state.WithShard(execA, fmt.Sprintf("A-%d", i), store.ShardStatistics{SmoothedLoad: 2.0, LastUpdateTime: now})
 	}
 	for i := range initialExecBShardCount {
-		sID := fmt.Sprintf("B-%d", i)
-		assignments[execB].AssignedShards[sID] = &types.ShardAssignment{Status: types.AssignmentStatusREADY}
-		currentAssignments[execB] = append(currentAssignments[execB], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}
+		state.WithShard(execB, fmt.Sprintf("B-%d", i), store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	totalShards := len(shardStats)
+	totalShards := len(namespaceState.ShardStats)
 	expectedBudget := computeMoveBudget(totalShards, cfg.MoveBudgetProportion(testNamespace))
 	require.Equal(t, expectedMoveCount, expectedBudget)
 	// The counter accepts int64, so the aggregated 1.2 reported load is emitted as 1.
 	expectedMovedLoad := int64(float64(expectedMoveCount) * reportedShardLoad)
-
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now, ReportedShards: reportedShards},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
 
 	ctrl := gomock.NewController(t)
 	metricsScope := metrics.NewMockScope(ctrl)
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopLoadBasedMoves, int64(expectedMoveCount)).Times(1)
 	metricsScope.EXPECT().AddCounter(metrics.ShardDistributorAssignLoopMovedShardLoad, expectedMovedLoad).Times(1)
 
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metricsScope)
 	require.NoError(t, err)
 	require.Len(t, moves, expectedMoveCount)
@@ -500,39 +352,22 @@ func TestLoadBalance_PerShardCooldownSkipsHotShard(t *testing.T) {
 	recentMove := now.Add(-cooldown / 2)
 
 	// ExecA has two hot shards. Hottest was moved recently and should be skipped.
-	currentAssignments := map[string][]string{
-		execA: {"hot-1", "hot-2", "a-1", "a-2", "a-3"},
-		execB: {"b-1", "b-2", "b-3", "b-4", "b-5"},
-	}
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: map[string]*types.ShardAssignment{"hot-1": {}, "hot-2": {}, "a-1": {}, "a-2": {}, "a-3": {}}},
-		execB: {AssignedShards: map[string]*types.ShardAssignment{"b-1": {}, "b-2": {}, "b-3": {}, "b-4": {}, "b-5": {}}},
-	}
+	namespaceState := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithShard(execA, "hot-1", store.ShardStatistics{SmoothedLoad: 10.0, LastUpdateTime: now, LastMoveTime: recentMove}).
+		WithShard(execA, "hot-2", store.ShardStatistics{SmoothedLoad: 9.0, LastUpdateTime: now}).
+		WithShard(execA, "a-1", store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}).
+		WithShard(execA, "a-2", store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}).
+		WithShard(execA, "a-3", store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}).
+		WithShard(execB, "b-1", store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}).
+		WithShard(execB, "b-2", store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}).
+		WithShard(execB, "b-3", store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}).
+		WithShard(execB, "b-4", store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}).
+		WithShard(execB, "b-5", store.ShardStatistics{SmoothedLoad: 0.1, LastUpdateTime: now}).
+		Build()
 
-	shardStats := map[string]store.ShardStatistics{
-		"hot-1": {SmoothedLoad: 10.0, LastUpdateTime: now, LastMoveTime: recentMove},
-		"hot-2": {SmoothedLoad: 9.0, LastUpdateTime: now},
-		"a-1":   {SmoothedLoad: 1.0, LastUpdateTime: now},
-		"a-2":   {SmoothedLoad: 1.0, LastUpdateTime: now},
-		"a-3":   {SmoothedLoad: 1.0, LastUpdateTime: now},
-		"b-1":   {SmoothedLoad: 0.1, LastUpdateTime: now},
-		"b-2":   {SmoothedLoad: 0.1, LastUpdateTime: now},
-		"b-3":   {SmoothedLoad: 0.1, LastUpdateTime: now},
-		"b-4":   {SmoothedLoad: 0.1, LastUpdateTime: now},
-		"b-5":   {SmoothedLoad: 0.1, LastUpdateTime: now},
-	}
-
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)
@@ -551,42 +386,20 @@ func TestLoadBalance_NoDestinations(t *testing.T) {
 	// Mean:	104
 	// Upper:	119.6
 	// Lower:	98.8
-	shardStats := map[string]store.ShardStatistics{
-		"s1": {SmoothedLoad: 120, LastUpdateTime: now},
-		"s2": {SmoothedLoad: 100, LastUpdateTime: now},
-		"s3": {SmoothedLoad: 100, LastUpdateTime: now},
-		"s4": {SmoothedLoad: 100, LastUpdateTime: now},
-		"s5": {SmoothedLoad: 100, LastUpdateTime: now},
-	}
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: map[string]*types.ShardAssignment{"s1": {Status: types.AssignmentStatusREADY}}},
-		execB: {AssignedShards: map[string]*types.ShardAssignment{"s2": {Status: types.AssignmentStatusREADY}}},
-		execC: {AssignedShards: map[string]*types.ShardAssignment{"s3": {Status: types.AssignmentStatusREADY}}},
-		execD: {AssignedShards: map[string]*types.ShardAssignment{"s4": {Status: types.AssignmentStatusREADY}}},
-		execE: {AssignedShards: map[string]*types.ShardAssignment{"s5": {Status: types.AssignmentStatusREADY}}},
-	}
-	currentAssignments := map[string][]string{
-		execA: {"s1"},
-		execB: {"s2"},
-		execC: {"s3"},
-		execD: {"s4"},
-		execE: {"s5"},
-	}
+	namespaceState := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithExecutor(execC, activeHeartbeat(now)).
+		WithExecutor(execD, activeHeartbeat(now)).
+		WithExecutor(execE, activeHeartbeat(now)).
+		WithShard(execA, "s1", store.ShardStatistics{SmoothedLoad: 120, LastUpdateTime: now}).
+		WithShard(execB, "s2", store.ShardStatistics{SmoothedLoad: 100, LastUpdateTime: now}).
+		WithShard(execC, "s3", store.ShardStatistics{SmoothedLoad: 100, LastUpdateTime: now}).
+		WithShard(execD, "s4", store.ShardStatistics{SmoothedLoad: 100, LastUpdateTime: now}).
+		WithShard(execE, "s5", store.ShardStatistics{SmoothedLoad: 100, LastUpdateTime: now}).
+		Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execC: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execD: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execE: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.Empty(t, moves)
@@ -604,47 +417,24 @@ func TestLoadBalance_ExecutorRemovedFromDestination(t *testing.T) {
 	execA, execB, execC, execF := "exec-A", "exec-B", "exec-C", "exec-F"
 	now := time.Now().UTC()
 
-	assignments := map[string]store.AssignedState{
-		execA: {AssignedShards: map[string]*types.ShardAssignment{"sa_1": {}, "sa_2": {}}},
-		execB: {AssignedShards: map[string]*types.ShardAssignment{"sb_1": {}}},
-		execC: {AssignedShards: map[string]*types.ShardAssignment{"sc_1": {}, "sc_2": {}}},
-		execF: {AssignedShards: make(map[string]*types.ShardAssignment)},
-	}
-	currentAssignments := map[string][]string{
-		execA: {"sa_1", "sa_2"},
-		execB: {"sb_1"},
-		execC: {"sc_1", "sc_2"},
-		execF: {},
-	}
-	shardStats := map[string]store.ShardStatistics{
-		"sa_1": {SmoothedLoad: 70, LastUpdateTime: now},
-		"sa_2": {SmoothedLoad: 70, LastUpdateTime: now},
-		"sb_1": {SmoothedLoad: 50, LastUpdateTime: now},
-		"sc_1": {SmoothedLoad: 70, LastUpdateTime: now},
-		"sc_2": {SmoothedLoad: 70, LastUpdateTime: now},
-	}
+	state := storetest.NewNamespaceState().
+		WithExecutor(execA, activeHeartbeat(now)).
+		WithExecutor(execB, activeHeartbeat(now)).
+		WithExecutor(execC, activeHeartbeat(now)).
+		WithExecutor(execF, activeHeartbeat(now)).
+		WithShard(execA, "sa_1", store.ShardStatistics{SmoothedLoad: 70, LastUpdateTime: now}).
+		WithShard(execA, "sa_2", store.ShardStatistics{SmoothedLoad: 70, LastUpdateTime: now}).
+		WithShard(execB, "sb_1", store.ShardStatistics{SmoothedLoad: 50, LastUpdateTime: now}).
+		WithShard(execC, "sc_1", store.ShardStatistics{SmoothedLoad: 70, LastUpdateTime: now}).
+		WithShard(execC, "sc_2", store.ShardStatistics{SmoothedLoad: 70, LastUpdateTime: now})
 	// Around mean load (within upper and lower bound).
 	// Enough shards to make move budget 2.
 	for i := range 108 {
-		sID := fmt.Sprintf("sf_%d", i)
-		assignments[execF].AssignedShards[sID] = &types.ShardAssignment{}
-		currentAssignments[execF] = append(currentAssignments[execF], sID)
-		shardStats[sID] = store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now}
+		state.WithShard(execF, fmt.Sprintf("sf_%d", i), store.ShardStatistics{SmoothedLoad: 1.0, LastUpdateTime: now})
 	}
+	namespaceState := state.Build()
 
-	namespaceState := &store.NamespaceState{
-		AssignmentState: store.AssignmentState{
-			ShardAssignments: assignments,
-		},
-		Executors: map[string]store.HeartbeatState{
-			execA: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execB: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execC: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-			execF: {Status: types.ExecutorStatusACTIVE, LastHeartbeat: now},
-		},
-		ShardStats: shardStats}
-
-	distribution := assignment.DistributionFromShardsByExecutor(currentAssignments)
+	distribution := assignment.DistributionFromAssignedStates(namespaceState.ShardAssignments)
 	moves, err := PlanRebalance(cfg, testNamespace, namespaceState, distribution, now, log.NewNoop(), metrics.NoopScope)
 	require.NoError(t, err)
 	require.NotEmpty(t, moves)

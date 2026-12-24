@@ -44,7 +44,7 @@ func (h *HistogramMigration) UnmarshalYAML(read func(any) error) error {
 // non-migration-related timers and histograms, and to catch metric name config
 // mistakes early on.
 //
-// It is public to allow Cadence operators to add to the collection before
+// It is public to allow operators to add to the collection before
 // loading config, in case they have any custom migrations to perform.
 // This is likely best done in an `init` func, to ensure it happens early enough
 // and does not race with config reading.
@@ -148,7 +148,7 @@ func (g *GaugeMigration) UnmarshalYAML(read func(any) error) error {
 // GaugeMigrationMetrics contains all metric names being migrated, to prevent affecting
 // non-migration-related gauges, and to catch metric name config mistakes early on.
 //
-// It is public to allow Cadence operators to add to the collection before
+// It is public to allow operators to add to the collection before
 // loading config, in case they have any custom migrations to perform.
 var GaugeMigrationMetrics = map[string]struct{}{}
 
@@ -227,7 +227,7 @@ func (c *CounterMigration) UnmarshalYAML(read func(any) error) error {
 // CounterMigrationMetrics contains all metric names being migrated, to prevent affecting
 // non-migration-related counters, and to catch metric name config mistakes early on.
 //
-// It is public to allow Cadence operators to add to the collection before
+// It is public to allow operators to add to the collection before
 // loading config, in case they have any custom migrations to perform.
 var CounterMigrationMetrics = map[string]struct{}{}
 

@@ -6,7 +6,7 @@ import (
 	"github.com/uber-go/tally"
 )
 
-// ClientImpl is used for reporting metrics by various Cadence services
+// ClientImpl is used for reporting metrics by Shard Manager services
 type ClientImpl struct {
 	// parentReporter is the parent scope for the metrics
 	parentScope     tally.Scope

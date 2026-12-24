@@ -154,7 +154,7 @@ func opts(endpoint string, canaryGRPCPort int, cfg canaryConfig.Config) fx.Optio
 func buildCLI() *cli.Command {
 	app := &cli.Command{}
 	app.Name = "sharddistributor-canary"
-	app.Usage = "Cadence shard distributor canary"
+	app.Usage = "Shard distributor canary"
 	app.Version = "0.0.1"
 
 	app.Commands = []*cli.Command{

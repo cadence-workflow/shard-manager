@@ -331,3 +331,47 @@ func TestRangeKeyRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildAssignmentVersionKey(t *testing.T) {
+	assert.Equal(t, "/cadence/_assignment_versions/test-ns", BuildAssignmentVersionKey("/cadence", "test-ns"))
+}
+
+func TestBuildDrainedHostsPrefix(t *testing.T) {
+	assert.Equal(t, "/cadence/test-ns/drained_hosts/", BuildDrainedHostsPrefix("/cadence", "test-ns"))
+}
+
+func TestBuildDrainedHostKey(t *testing.T) {
+	assert.Equal(t, "/cadence/test-ns/drained_hosts/host-1", BuildDrainedHostKey("/cadence", "test-ns", "host-1"))
+}
+
+func TestParseDrainedHostKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		key      string
+		wantHost string
+		wantErr  string
+	}{
+		{name: "valid", key: "/cadence/test-ns/drained_hosts/host-1", wantHost: "host-1"},
+		{name: "wrong prefix", key: "/wrong/prefix/drained_hosts/host-1", wantErr: "does not have expected drained hosts prefix"},
+		{name: "empty hostname", key: "/cadence/test-ns/drained_hosts/", wantErr: "unexpected drained host key format"},
+		{name: "invalid hostname", key: "/cadence/test-ns/drained_hosts/bad@host", wantErr: "unexpected drained host key format"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseDrainedHostKey("/cadence", "test-ns", tc.key)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantHost, got)
+		})
+	}
+}
+
+func TestParseExecutorKey_MissingKeyType(t *testing.T) {
+	_, _, err := ParseExecutorKey("/cadence", "test-ns", "/cadence/test-ns/executors/exec-1")
+	assert.ErrorContains(t, err, "unexpected key format")
+}
